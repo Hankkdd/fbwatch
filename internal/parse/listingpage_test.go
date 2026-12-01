@@ -11,7 +11,7 @@ import (
 const listingJSON = `<script type="application/json" data-sjs>{"redacted_description": {"text": "\u8aa0\u5fc3\u6536\u8cfc \u5468\u908a\u5c0f\u7269 \u72c0\u6cc1\u4f73\n\n\u7b2c11\u7248 \u7279\u5178\u5361\u5169\u5957\u7d44500 \n\n\u532f\u6b3e\u5f8c\u8d85\u5546\u53d6\u8ca8+60\u5143\n\u4e5f\u53ef\u53f0\u5317\u5e02\u5340\u53ef\u9762\u4ea4"}, "creation_time": 1789862784, "location_text": {"text": "\u53f0\u5317\u5e02, \u53f0\u7063"}, "listing_price": {"formatted_amount_zeros_stripped": "NT$9,999", "amount": "9999", "currency": "TWD"}}</script>`
 
 func TestListingPage(t *testing.T) {
-	d, ok := ListingPage(listingJSON)
+	d, ok := ListingPage(listingJSON, "")
 	if !ok {
 		t.Fatal("應成功取出描述")
 	}
@@ -40,7 +40,7 @@ func TestListingPage(t *testing.T) {
 }
 
 func TestListingPageRejectsUnrelatedHTML(t *testing.T) {
-	if _, ok := ListingPage("<html><body>沒有商品資料</body></html>"); ok {
+	if _, ok := ListingPage("<html><body>沒有商品資料</body></html>", ""); ok {
 		t.Error("沒有描述時應回報失敗，否則會把空內文寫進資料庫覆蓋掉截斷版")
 	}
 }
@@ -48,7 +48,7 @@ func TestListingPageRejectsUnrelatedHTML(t *testing.T) {
 // 完整內文讓價格判定變準：feed 的截斷版看不到「也可台北市區可面交」，
 // 也可能漏掉真正的售價。
 func TestFullBodyImprovesPrice(t *testing.T) {
-	d, ok := ListingPage(listingJSON)
+	d, ok := ListingPage(listingJSON, "")
 	if !ok {
 		t.Fatal("應成功取出描述")
 	}
@@ -65,7 +65,7 @@ func contains(s, sub string) bool { return strings.Contains(s, sub) }
 // 貼文頁裡 `"message":` 會出現多次且多半是 null。只比對鍵名會解出空字串，
 // 而且表現為「補抓成功但 0 字」—— 看起來正常，其實資料是空的。
 func TestListingPageFindsPostMessageAmongDecoys(t *testing.T) {
-	d, ok := ListingPage(postFixture)
+	d, ok := ListingPage(postFixture, "")
 	if !ok {
 		t.Fatal("應辨識為可用頁面")
 	}
@@ -82,7 +82,7 @@ const postFixture = `<script type="application/json" data-sjs>{"message":null,"o
 // listing_photos 的結構取自 2026-09-21 的實際詳情頁。
 // 一則貼文十幾張圖很常見，順序要保留。
 func TestListingPagePhotos(t *testing.T) {
-	d, ok := ListingPage(photosFixture)
+	d, ok := ListingPage(photosFixture, "")
 	if !ok {
 		t.Fatal("應辨識為可用頁面")
 	}
@@ -109,7 +109,7 @@ const photosFixture = `<script type="application/json" data-sjs>{"listing_photos
 // 貼文頁的照片在 media.photo_image，與商品頁的 listing_photos 是兩套結構。
 // 頁面裡同時有大頭貼與圖示，必須靠尺寸下限濾掉 —— 實測誤抓過 80x80 的大頭貼。
 func TestExtractPhotosFromPostPage(t *testing.T) {
-	d, ok := ListingPage(postPhotoFixture)
+	d, ok := ListingPage(postPhotoFixture, "")
 	if !ok {
 		t.Fatal("應辨識為可用頁面")
 	}
@@ -129,7 +129,7 @@ func TestExtractPhotosFromPostPage(t *testing.T) {
 
 // 同一張圖會在不同渲染脈絡重複出現，query 帶不同簽章，要用路徑去重
 func TestExtractPhotosDedupsBySamePath(t *testing.T) {
-	d, _ := ListingPage(postPhotoFixture)
+	d, _ := ListingPage(postPhotoFixture, "")
 	paths := map[string]bool{}
 	for _, p := range d.Photos {
 		paths[strings.Split(p.URL, "?")[0]] = true
@@ -140,3 +140,31 @@ func TestExtractPhotosDedupsBySamePath(t *testing.T) {
 }
 
 const postPhotoFixture = `<script type="application/json" data-sjs>{"media":{"__typename":"Photo","photo_image":{"height":800,"uri":"https://scontent.example/v/big1.jpg?oh=aa","width":774},"id":"111"},"profile_picture":{"uri":"https://scontent.example/v/avatar.jpg?oh=bb","width":80,"height":80},"message":{"text":"\u6e2c\u8a66\u8cbc\u6587"},"creation_time":1789900000}{"media":{"__typename":"Photo","photo_image":{"height":600,"uri":"https://scontent.example/v/big2.png?oh=cc","width":900},"id":"222"},"dup":{"photo_image":{"height":800,"uri":"https://scontent.example/v/big1.jpg?oh=DIFFERENT","width":774}},"icon":{"photo_image":{"height":16,"uri":"https://scontent.example/v/icon.png","width":16}}}</script>`
+
+// 貼文頁後面會附上另一篇完整的貼文（跨社團轉貼的那篇，或同社團別人的貼文），
+// 結構取自 2026-12-01 的實際頁面：每篇以 post_id 開頭、照片欄位跟在後面。
+// 只能收目標貼文的照片，以前全收，別篇的照片被塞進二十則貼文。
+func TestExtractPhotosOnlyFromTargetPost(t *testing.T) {
+	d, _ := ListingPage(twoPostsFixture, "111")
+	if len(d.Photos) != 2 {
+		t.Fatalf("應只取到目標貼文的 2 張，實得 %d：%+v", len(d.Photos), d.Photos)
+	}
+	for _, p := range d.Photos {
+		if strings.Contains(p.URL, "other") {
+			t.Errorf("混進了別篇的照片：%s", p.URL)
+		}
+	}
+	// 頁面裡找不到目標 post_id 時沒辦法歸屬，照舊全收
+	if d, _ := ListingPage(twoPostsFixture, "999"); len(d.Photos) != 4 {
+		t.Errorf("找不到目標時應全收 4 張，實得 %d", len(d.Photos))
+	}
+}
+
+const twoPostsFixture = `<script type="application/json" data-sjs>{"message":{"text":"target"},"creation_time":1789900000,` +
+	`"post_id":"111","all_subattachments":{"count":2,"nodes":[` +
+	`{"media":{"image":{"uri":"https://scontent.example/v/mine-1.jpg?a=1","width":960,"height":720}}},` +
+	`{"media":{"image":{"uri":"https://scontent.example/v/mine-2.jpg?a=1","width":960,"height":720}}}]},` +
+	`"photo_image":{"uri":"https://scontent.example/v/mine-1.jpg?a=2","width":960,"height":720},` +
+	`"post_id":"222","all_subattachments":{"count":1,"nodes":[` +
+	`{"media":{"image":{"uri":"https://scontent.example/v/other-1.jpg?a=1","width":960,"height":720}}}]},` +
+	`"photo_image":{"uri":"https://scontent.example/v/other-2.jpg?a=1","width":960,"height":720}}</script>`

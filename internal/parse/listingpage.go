@@ -2,6 +2,8 @@ package parse
 
 import (
 	"encoding/json"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -58,7 +60,9 @@ type jsonPrice struct {
 //
 // 第二個回傳值表示是否認得這是一個商品頁。只有照片、沒有文字描述的貼文
 // 仍算成功 —— 它的 creation_time 一樣有價值，不該讓它反覆重試。
-func ListingPage(doc string) (Detail, bool) {
+//
+// postID 是這頁要看的貼文；照片只取屬於它的，見 extractPhotos。空字串就不篩。
+func ListingPage(doc, postID string) (Detail, bool) {
 	var d Detail
 
 	// 商品頁用 redacted_description；一般貼文頁沒有這個欄位，內文在 message.text。
@@ -98,7 +102,7 @@ func ListingPage(doc string) (Detail, bool) {
 		d.Currency = price.Currency
 	}
 
-	d.Photos = extractPhotos(doc)
+	d.Photos = extractPhotos(doc, postID)
 	return d, d.Description != "" || !d.CreatedAt.IsZero()
 }
 
@@ -108,13 +112,23 @@ const minPhotoEdge = 200
 
 // extractPhotos 同時支援兩種頁型：
 //   - 商品頁：listing_photos[].image
-//   - 貼文頁：media.photo_image
+//   - 貼文頁：all_subattachments.nodes[].media.image 與 media.photo_image
 //
-// 只從這兩個已知欄位取，不是掃整份文件找 scontent 網址 ——
+// 只從這幾個已知欄位取，不是掃整份文件找 scontent 網址 ——
 // 那會連大頭貼、表情符號、介面圖示一起抓進來。
-func extractPhotos(doc string) []Photo {
+//
+// 貼文頁除了目標貼文，後面還會附上另一篇完整的貼文：同一個賣家跨社團轉貼的那篇，
+// 或同社團裡別人的貼文。每篇在 JSON 裡都以 "post_id":"…" 開頭、照片欄位跟在後面，
+// 所以一個照片欄位屬於它前面最近的那個 post_id。以前掃整頁，2026-11-24 到 12-01
+// 約八成五的貼文混進了別篇的照片，有幾張被塞進二十則貼文。
+// 頁面裡找不到目標的 post_id（例如商品頁）時沒辦法歸屬，就照舊全收。
+func extractPhotos(doc, postID string) []Photo {
 	var out []Photo
 	seen := map[string]bool{}
+
+	owner := postOwners(doc)
+	scoped := postID != "" && strings.Contains(doc, `"post_id":"`+postID+`"`)
+	mine := func(pos int) bool { return !scoped || owner(pos) == postID }
 
 	add := func(p Photo) {
 		if p.URL == "" || p.Width < minPhotoEdge || p.Height < minPhotoEdge {
@@ -133,31 +147,54 @@ func extractPhotos(doc string) []Photo {
 		out = append(out, p)
 	}
 
-	var listing []jsonPhoto
-	if decodeFieldAfter(doc, "listing_photos", &listing) {
-		for _, p := range listing {
+	for _, at := range decodeAllAt[[]jsonPhoto](doc, `"listing_photos":`) {
+		if !mine(at.pos) {
+			continue
+		}
+		for _, p := range at.v {
 			add(Photo{ID: p.ID, URL: p.Image.URI,
 				Width: p.Image.Width, Height: p.Image.Height,
 				Caption: strings.TrimSpace(p.Caption)})
 		}
+		break // 商品頁的 listing_photos 只取第一份，後面的是同一批的重複渲染
 	}
 
 	// 多圖貼文的其餘照片在 all_subattachments.nodes[].media.image。
 	// 貼文頁的初始 HTML 只渲染封面，但這個欄位帶了一整批 ——
 	// 實測一則 42 張圖的貼文，photo_image 只有 1 張，這裡有其餘的。
 	// 先取這裡，讓順序以附件順序為準。
-	for _, sub := range decodeAll[jsonSubattachments](doc, `"all_subattachments":`) {
-		for _, n := range sub.Nodes {
+	for _, at := range decodeAllAt[jsonSubattachments](doc, `"all_subattachments":`) {
+		if !mine(at.pos) {
+			continue
+		}
+		for _, n := range at.v.Nodes {
 			add(Photo{URL: n.Media.Image.URI,
 				Width: n.Media.Image.Width, Height: n.Media.Image.Height})
 		}
 	}
 
-	for _, img := range decodeAll[jsonImage](doc, `"photo_image":`) {
-		add(Photo{URL: img.URI, Width: img.Width, Height: img.Height})
+	for _, at := range decodeAllAt[jsonImage](doc, `"photo_image":`) {
+		if mine(at.pos) {
+			add(Photo{URL: at.v.URI, Width: at.v.Width, Height: at.v.Height})
+		}
 	}
 
 	return out
+}
+
+var rePostID = regexp.MustCompile(`"post_id":"(\d+)"`)
+
+// postOwners 回傳一個函式：給文件裡的位置，回答它前面最近的 post_id 是哪篇。
+func postOwners(doc string) func(pos int) string {
+	locs := rePostID.FindAllStringSubmatchIndex(doc, -1)
+	return func(pos int) string {
+		i := sort.Search(len(locs), func(i int) bool { return locs[i][0] >= pos })
+		if i == 0 {
+			return ""
+		}
+		l := locs[i-1]
+		return doc[l[2]:l[3]]
+	}
 }
 
 type jsonImage struct {
@@ -175,19 +212,25 @@ type jsonSubattachments struct {
 	} `json:"nodes"`
 }
 
-// decodeAll 找出所有 needle 之後的 JSON 值並解碼。
-// 同一份文件裡這些欄位會出現多次（不同渲染脈絡），全部都要看。
-func decodeAll[T any](doc, needle string) []T {
-	var out []T
+type decodedAt[T any] struct {
+	pos int // needle 在文件裡的位置
+	v   T
+}
+
+// decodeAllAt 找出所有 needle 之後的 JSON 值並解碼，連同位置一起回傳。
+// 同一份文件裡這些欄位會出現多次（不同渲染脈絡、不同貼文），全部都要看。
+func decodeAllAt[T any](doc, needle string) []decodedAt[T] {
+	var out []decodedAt[T]
 	for i := 0; ; {
 		j := strings.Index(doc[i:], needle)
 		if j < 0 {
 			return out
 		}
-		i += j + len(needle)
+		pos := i + j
+		i = pos + len(needle)
 		var v T
 		if err := json.NewDecoder(strings.NewReader(doc[i:])).Decode(&v); err == nil {
-			out = append(out, v)
+			out = append(out, decodedAt[T]{pos, v})
 		}
 	}
 }

@@ -72,6 +72,7 @@ services:
       FBWATCH_POLL_NIGHT_MIN: ${FBWATCH_POLL_NIGHT_MIN:-}
       FBWATCH_POLL_NIGHT_MAX: ${FBWATCH_POLL_NIGHT_MAX:-}
       FBWATCH_BODIES_PER_CYCLE: ${FBWATCH_BODIES_PER_CYCLE:-}
+      FBWATCH_DETAIL_DUMP_DIR: ${FBWATCH_DETAIL_DUMP_DIR:-}
       MINIO_ENDPOINT: minio:9000
       MINIO_USER: ${MINIO_USER:-fbwatch}
       MINIO_PASSWORD: ${MINIO_PASSWORD}
@@ -91,6 +92,9 @@ services:
       # 要追什麼。唯讀掛載：這個檔案只在第一次建表時被讀，
       # 之後的變更請改資料庫，容器沒有理由寫回它。
       - ./config:/app/config:ro
+      # 補抓的詳情頁樣本，設了 FBWATCH_DETAIL_DUMP_DIR=/app/dumps 才會寫。
+      # 目錄要事先建好且屬於 HOST_UID，讓 docker 自動建會是 root 的。
+      - ./dumps/detail:/app/dumps
     # Chrome 需要遠大於預設 64MB 的 /dev/shm，否則會崩潰
     shm_size: 2gb
     security_opt:

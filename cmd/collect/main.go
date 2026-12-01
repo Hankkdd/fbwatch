@@ -353,7 +353,8 @@ func fetchBodies(ctx context.Context, st *store.Store, sess *browser.Session, bs
 			log.Printf("補抓 %s 失敗: %v", p.ID, err)
 			continue
 		}
-		detail, ok := parse.ListingPage(doc)
+		dumpDetail(detailDumpDir, p.ID, doc)
+		detail, ok := parse.ListingPage(doc, p.ID)
 		if !ok {
 			log.Printf("補抓 %s：頁面沒有商品資料，略過", p.ID)
 			continue
