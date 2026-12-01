@@ -71,3 +71,8 @@ func (b *Breaker) Fail(reason string) State {
 	}
 	return Normal
 }
+
+// Reset 回到初始狀態。熔斷後有人處理完、恢復輪詢時用。
+func (b *Breaker) Reset() {
+	*b = Breaker{MaxFailures: b.MaxFailures}
+}

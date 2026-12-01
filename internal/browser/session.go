@@ -20,7 +20,8 @@ import (
 //     或網址沒變但頁面蓋著登入框（LoginWall）
 //   - 一旦被導向，Session 永久失效，之後的載入直接回 ErrSessionInvalid，連分頁都不開
 //
-// 失效不會自己恢復。重新登入後要重啟行程，這與熔斷的 halt 一致。
+// 失效不會自己恢復。只有 Reset 能讓它重新可用，而呼叫 Reset 的只有熔斷後的恢復流程
+// —— 那裡會先確認人已經在 noVNC 重新登入或完成驗證。
 type Session struct {
 	mu sync.Mutex
 	// redirectedTo 非空表示已失效，記的是被導向的網址。
@@ -97,4 +98,11 @@ func (s *Session) Err() error {
 		return nil
 	}
 	return fmt.Errorf("%w：被導向 %s", ErrSessionInvalid, s.redirectedTo)
+}
+
+// Reset 讓失效的 Session 重新可用。只在確認有人重新登入之後呼叫。
+func (s *Session) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.redirectedTo = ""
 }

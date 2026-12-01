@@ -253,14 +253,23 @@ running quietly:
 
 | Condition | Response |
 |---|---|
-| Login wall or checkpoint | Stop polling, alert, do not retry |
+| Login wall or checkpoint (redirect, or a login form on the page) | Stop polling, alert with the noVNC link, wait for a human |
 | 3 consecutive fetch failures | Cool down 30 min, retry once, then stop |
 | 6 hours with no new items | Alert — the parser may have been broken by a redesign |
 | Main loop stalled > 5 min | Alert and exit so the container restarts |
 | Storefront unreachable | Alert after 3 / 5 / 15 cycles depending on the failure class |
 
 A tripped breaker does not kill the process: noVNC stays reachable so you can
-log in again.
+log in again, from a phone too if it is on the same Tailscale network. The alert
+links straight to it. Once you have logged in or cleared the checkpoint, leave the
+tab on the Facebook home page; polling resumes on its own about a minute later.
+
+While stopped, the collector only asks the local Chrome for its cookies and open
+tabs. It never loads a Facebook page until something changed since it stopped
+(a new session cookie, or a tab that moved off the checkpoint) and the browser
+looks logged in. If that first poll is blocked again, it stops again and waits
+for the next change. The link is built from `BIND_IP` and `NOVNC_PORT`;
+set `FBWATCH_NOVNC_URL` to override it.
 
 **A Facebook redesign breaking the parser** is the common failure. Symptoms are
 "parsed 0" or the six-hour silence alert. Every post keeps its `raw_html`, and

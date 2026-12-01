@@ -84,7 +84,8 @@ func main() {
 	}
 
 	// 所有對 FB 的載入都走同一個 Session：任何一條路徑發現登入失效，其他路徑也立刻停手。
-	sess := browser.NewSession(rod.New().ControlURL(launcher.MustResolveURL(*cdp)).MustConnect())
+	chrome := rod.New().ControlURL(launcher.MustResolveURL(*cdp)).MustConnect()
+	sess := browser.NewSession(chrome)
 	// 圖片儲存是加值功能：連不上就不存圖，不該讓整個監控停擺
 	var bs *blob.Store
 	if ep := os.Getenv("MINIO_ENDPOINT"); ep != "" {
@@ -126,6 +127,17 @@ func main() {
 	wd := newWatchdog()
 	go wd.watch(ctx, dc, os.Exit)
 
+	// stop 熔斷並等人處理完。回傳 false 代表行程要結束（ctx 取消）。
+	stop := func(reason string) bool {
+		probe := func() (browser.LoginState, error) { return browser.ProbeLogin(chrome) }
+		if !halt(ctx, dc, wd, probe, reason) {
+			return false
+		}
+		sess.Reset()
+		br.Reset()
+		return true
+	}
+
 	for {
 		wd.beat("輪詢開始")
 		// 每輪重讀，在資料庫改 enabled 即時生效，不必重啟
@@ -157,8 +169,10 @@ func main() {
 		}
 
 		if br.Tripped() {
-			halt(ctx, dc, br.Reason())
-			return
+			if !stop(br.Reason()) {
+				return
+			}
+			continue
 		}
 
 		wd.beat("賣貨便")
@@ -168,8 +182,10 @@ func main() {
 		wd.beat("補抓內文")
 		if err := fetchBodies(ctx, st, sess, bs, router, wd); err != nil {
 			if errors.Is(err, browser.ErrSessionInvalid) {
-				halt(ctx, dc, err.Error())
-				return
+				if !stop(err.Error()) {
+					return
+				}
+				continue
 			}
 			log.Printf("補抓內文失敗: %v", err)
 		}
@@ -200,21 +216,38 @@ const (
 	silenceThreshold       = 6 * time.Hour
 )
 
-// halt 在熔斷後停止輪詢，但讓行程活著。
+// halt 在熔斷後停止輪詢，等人在 noVNC 處理完再回來。回傳 false 代表 ctx 取消、行程要結束。
 //
 // 不能直接結束：容器設了 restart，結束會被重啟，然後再試一次、再熔斷，
 // 變成「每次重啟打 FB 一次」的迴圈 —— 正是熔斷要避免的事。
 // 留著行程也讓 noVNC 仍可連入重新登入。
-func halt(ctx context.Context, dc *notify.Discord, reason string) {
+//
+// 以前這裡永久阻塞，恢復要人登入後再手動重建容器，手機上做不到。
+// 現在等 waitForRelogin 確認有人重新登入，就自己回去輪詢。
+func halt(ctx context.Context, dc *notify.Discord, wd *watchdog, probe func() (browser.LoginState, error), reason string) bool {
 	halted.Store(true)
-	log.Printf("熔斷：%s —— 停止輪詢，等待人工處理", reason)
-	if dc.Enabled() {
-		if err := dc.Send(ctx, "⚠️ fbwatch 已熔斷並停止輪詢\n原因："+reason+
-			"\n請用 noVNC 重新登入後重啟 collector"); err != nil {
-			log.Printf("熔斷告警送出失敗: %v", err)
-		}
+	log.Printf("熔斷：%s —— 停止輪詢，等人在 noVNC 處理", reason)
+	send(ctx, dc, haltMessage(reason, novncURL(os.Getenv)), "熔斷告警")
+
+	if err := waitForRelogin(ctx, probe, reloginEvery, reloginSettle); err != nil {
+		return false
 	}
-	select {} // 永久阻塞，不結束行程
+	// 先報到再解除：看門狗看到 halted 變回 false 時，停滯時間要從現在算，
+	// 不然熔斷了幾小時，它一恢復看門就會判定卡死、把行程砍掉。
+	wd.beat("熔斷後恢復")
+	halted.Store(false)
+	log.Print("偵測到重新登入，恢復輪詢")
+	send(ctx, dc, "✅ fbwatch 偵測到重新登入，恢復輪詢。這一輪如果還是被擋，會再熔斷一次。", "恢復通知")
+	return true
+}
+
+func send(ctx context.Context, dc *notify.Discord, msg, what string) {
+	if !dc.Enabled() {
+		return
+	}
+	if err := dc.Send(ctx, msg); err != nil {
+		log.Printf("%s送出失敗: %v", what, err)
+	}
 }
 
 // alert 把告警同時寫進日誌與 Discord。

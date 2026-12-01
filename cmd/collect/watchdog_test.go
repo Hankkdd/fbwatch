@@ -148,3 +148,32 @@ func TestWatchdogStandsDownAfterHalt(t *testing.T) {
 		t.Fatalf("熔斷後不該再結束進程，實得 %d 次", n)
 	}
 }
+
+// 熔斷會自動恢復，恢復後還是要有人看著卡死。
+func TestWatchdogResumesAfterHaltClears(t *testing.T) {
+	halted.Store(true)
+	defer halted.Store(false)
+
+	w := testWatchdog(50*time.Millisecond, 10*time.Millisecond)
+	var exits int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.watch(ctx, nil, func(int) { atomic.AddInt32(&exits, 1) })
+
+	time.Sleep(100 * time.Millisecond) // 熔斷期間停滯遠超上限，不能開槍
+	if n := atomic.LoadInt32(&exits); n != 0 {
+		t.Fatalf("熔斷期間不該結束進程，實得 %d 次", n)
+	}
+
+	w.beat("熔斷後恢復") // halt() 解除前會先報到
+	halted.Store(false)
+	time.Sleep(30 * time.Millisecond)
+	if n := atomic.LoadInt32(&exits); n != 0 {
+		t.Fatalf("剛恢復、還沒超過上限就開槍了（%d 次）", n)
+	}
+
+	time.Sleep(150 * time.Millisecond) // 恢復後又卡住
+	if n := atomic.LoadInt32(&exits); n == 0 {
+		t.Fatal("恢復後卡住，看門狗應該要結束進程")
+	}
+}

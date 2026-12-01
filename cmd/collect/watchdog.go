@@ -67,20 +67,30 @@ func (w *watchdog) stalled() (time.Duration, string) {
 func (w *watchdog) watch(ctx context.Context, dc *notify.Discord, exit func(int)) {
 	t := time.NewTicker(w.tick)
 	defer t.Stop()
+	paused := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			// 熔斷之後就不要再看了。halt() 會永久阻塞，從看門狗的角度看
+			// 熔斷期間不看。halt() 在等人，從看門狗的角度看
 			// 「刻意停下來等人」跟「卡死」長得一模一樣。
 			//
 			// 2026-11-24：帳號被 checkpoint，熔斷正確地停了下來，然後看門狗
 			// 每 5 分鐘把它當成卡死砍掉一次，容器重啟又去打一次 FB ——
 			// 6.5 小時撞了 76 次 checkpoint，正是熔斷要避免的那個迴圈。
+			//
+			// 是暫停不是結束：熔斷後會自動恢復，恢復之後還是要有人看著卡死。
 			if halted.Load() {
-				log.Print("看門狗：已熔斷，停止看門（等待人工處理）")
-				return
+				if !paused {
+					log.Print("看門狗：已熔斷，暫停看門")
+					paused = true
+				}
+				continue
+			}
+			if paused {
+				log.Print("看門狗：熔斷已解除，恢復看門")
+				paused = false
 			}
 			d, where := w.stalled()
 			if d < w.limit {
