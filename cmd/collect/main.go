@@ -110,9 +110,12 @@ func main() {
 	}
 
 	sched := schedule.FromEnv(os.Getenv)
-	log.Printf("輪詢節奏：日間 %s–%s，夜間 %02d–%02d 點 %s–%s；每輪補抓上限 %d",
-		sched.DayMin, sched.DayMax, sched.NightStart, sched.NightEnd,
-		sched.NightMin, sched.NightMax, bodiesPerCycle())
+	night := fmt.Sprintf("%s–%s", sched.NightMin, sched.NightMax)
+	if sched.NightPause {
+		night = "不抓"
+	}
+	log.Printf("輪詢節奏：日間 %s–%s，夜間 %02d–%02d 點 %s；每輪補抓上限 %d",
+		sched.DayMin, sched.DayMax, sched.NightStart, sched.NightEnd, night, bodiesPerCycle())
 
 	br := breaker.New(maxConsecutiveFailures)
 	var silentAlerted bool

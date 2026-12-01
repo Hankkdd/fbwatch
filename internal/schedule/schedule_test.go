@@ -128,3 +128,56 @@ func TestNightWindowRejectsEmptyRange(t *testing.T) {
 		t.Error("中午不該被判成夜間")
 	}
 }
+
+func paused(start, end int) Config {
+	c := Default()
+	c.NightStart, c.NightEnd, c.NightPause = start, end, true
+	return c
+}
+
+// 醒來落在夜間就睡到夜間結束，結束後再隨機多等一點。
+func TestNightPauseSleepsUntilMorning(t *testing.T) {
+	c := paused(1, 8)
+	cases := map[string]time.Time{
+		"日間最後一輪醒來會落在夜間": time.Date(2026, 12, 1, 0, 59, 0, 0, time.Local),
+		"夜間啟動": time.Date(2026, 12, 1, 3, 30, 0, 0, time.Local),
+	}
+	morning := time.Date(2026, 12, 1, 8, 0, 0, 0, time.Local)
+	for name, now := range cases {
+		for i := 0; i < 100; i++ {
+			wake := now.Add(c.Next(now))
+			if wake.Before(morning) || !wake.Before(morning.Add(pauseJitter)) {
+				t.Fatalf("%s: 醒來在 %s，want [08:00, 08:15)", name, wake.Format("15:04:05"))
+			}
+		}
+	}
+}
+
+func TestNightPauseWrapsMidnight(t *testing.T) {
+	c := paused(23, 7)
+	now := time.Date(2026, 12, 1, 23, 10, 0, 0, time.Local)
+	wake := now.Add(c.Next(now))
+	morning := time.Date(2026, 12, 2, 7, 0, 0, 0, time.Local)
+	if wake.Before(morning) || !wake.Before(morning.Add(pauseJitter)) {
+		t.Fatalf("醒來在 %s，want 隔天 07:00 之後 15 分鐘內", wake.Format("01-02 15:04"))
+	}
+}
+
+// 白天照常，不能因為開了暫停就變慢。
+func TestNightPauseLeavesDaytimeAlone(t *testing.T) {
+	c := paused(1, 8)
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
+	for i := 0; i < 100; i++ {
+		if d := c.Next(now); d < c.DayMin || d >= c.DayMax {
+			t.Fatalf("日間間隔 %s 超出 [%s, %s)", d, c.DayMin, c.DayMax)
+		}
+	}
+}
+
+func TestNightPauseFromEnv(t *testing.T) {
+	on := FromEnv(func(k string) string { return map[string]string{"FBWATCH_NIGHT_PAUSE": "1"}[k] })
+	off := FromEnv(func(string) string { return "" })
+	if !on.NightPause || off.NightPause {
+		t.Fatalf("NightPause on=%v off=%v", on.NightPause, off.NightPause)
+	}
+}
