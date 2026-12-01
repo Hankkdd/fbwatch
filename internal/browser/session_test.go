@@ -17,6 +17,7 @@ type fakeSession struct {
 	openErr   error
 	waitErr   error
 	loggedOut bool
+	doc       string // 等待回傳的 DOM；空字串時用一份沒有登入框的
 }
 
 func newFake() *fakeSession {
@@ -35,14 +36,22 @@ func newFake() *fakeSession {
 			}
 			return false, "https://www.facebook.com/groups/1/"
 		},
+		loginWall: LoginWall,
 		waitFeed: func(*rod.Page, time.Duration, time.Duration, func(string) bool) (string, error) {
-			return "<html></html>", f.waitErr
+			return f.dom(), f.waitErr
 		},
 		waitPage: func(*rod.Page, time.Duration, func(string) bool) (string, error) {
-			return "<html></html>", f.waitErr
+			return f.dom(), f.waitErr
 		},
 	}
 	return f
+}
+
+func (f *fakeSession) dom() string {
+	if f.doc == "" {
+		return "<html></html>"
+	}
+	return f.doc
 }
 
 var errTimeout = errors.New("等待 feed 渲染逾時（60s 內未出現任何貼文單元）")
@@ -162,5 +171,31 @@ func TestErrIsSafeAcrossGoroutines(t *testing.T) {
 	wg.Wait()
 	if !errors.Is(s.Err(), ErrSessionInvalid) {
 		t.Fatal("should be invalid")
+	}
+}
+
+// 2026-11-28 的狀況：驗證完被登出，私密社團停在原網址蓋登入框，網址檢查抓不到。
+// 有沒有逾時都要認出來 —— feed 頁一定逾時，一般頁面的 ready 可能剛好成立。
+func TestLoginWallWithoutRedirectInvalidates(t *testing.T) {
+	const wall = `<div><input dir="ltr" placeholder="密碼" aria-label="密碼" type="password" name="pass"></div>`
+	for name, waitErr := range map[string]error{"逾時": errTimeout, "等待成功": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			f.waitErr, f.doc = waitErr, wall
+
+			page, _, err := f.Load("u", time.Minute, 0, nil)
+			if !errors.Is(err, ErrSessionInvalid) {
+				t.Fatalf("err = %v, want ErrSessionInvalid", err)
+			}
+			if !strings.Contains(err.Error(), "/groups/1/") || !strings.Contains(err.Error(), "登入框") {
+				t.Errorf("err = %v, want the group URL and why", err)
+			}
+			if page == nil {
+				t.Error("失效時也要回傳分頁，呼叫端才關得掉")
+			}
+			if _, _, err := f.Load("u2", time.Minute, 0, nil); !errors.Is(err, ErrSessionInvalid) || f.opened != 1 {
+				t.Errorf("失效後不能再開頁面：opened=%d err=%v", f.opened, err)
+			}
+		})
 	}
 }

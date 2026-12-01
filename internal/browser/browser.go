@@ -7,6 +7,7 @@ package browser
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -171,6 +172,23 @@ func newPage(b *rod.Browser, url string) (*rod.Page, error) {
 // 這類失敗絕不能重試：重試會把軟性封鎖升級成硬封鎖，
 // 而且恢復需要人工重新登入，機器再試幾次都沒有意義。
 var ErrSessionInvalid = errors.New("登入態失效")
+
+// reLoginForm 只認真正的密碼欄標籤。貼文內文出現同樣的字不會誤判：
+// 文字節點裡的 < 在 outerHTML 會被跳脫成 &lt;，湊不出 `<input`。
+var reLoginForm = regexp.MustCompile(`<input\b[^>]*\btype="password"`)
+
+// LoginWall 判斷頁面是不是蓋著登入框。
+//
+// 只看網址（LoggedOut）不夠：2026-11-28 帳號驗證完被登出，私密社團沒有轉址，
+// 停在原本的社團網址、上面蓋一層登入框。feed 等不到，當成普通逾時；
+// 公開社團沒登入也讀得到，每輪的成功把熔斷計數歸零，於是登出狀態下空轉了 10 小時，
+// 只收到一則「很久沒有新項目」。
+//
+// 登入中的頁面不會有密碼欄：9/20 存下的七份登入態 DOM 一個都沒有，
+// 登出的社團頁有兩個（頂端列與彈出框）。
+func LoginWall(doc string) bool {
+	return reLoginForm.MatchString(doc)
+}
 
 // LoggedOut 判斷是否被導向登入或 checkpoint。
 func LoggedOut(page *rod.Page) (bool, string) {

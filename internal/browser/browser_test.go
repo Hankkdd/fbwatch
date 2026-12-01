@@ -29,3 +29,27 @@ func TestGroupURLForcesChronological(t *testing.T) {
 		t.Errorf("GroupURL = %q, want %q（少了排序參數會落在演算法排序的商品分頁）", got, want)
 	}
 }
+
+func TestLoginWallSeesThePasswordField(t *testing.T) {
+	for name, doc := range map[string]string{
+		"頂端列":    `<form id="login_form"><input type="email" name="email"><input class="x1" type="password" name="pass"></form>`,
+		"屬性順序不同": `<input name="pass" id="_r_5_" type="password" dir="ltr">`,
+	} {
+		if !LoginWall(doc) {
+			t.Errorf("%s: want login wall", name)
+		}
+	}
+}
+
+// 貼文內文是賣家寫的，寫出 type="password" 也不能讓我們熔斷。
+func TestLoginWallIgnoresPostText(t *testing.T) {
+	for name, doc := range map[string]string{
+		"登入中的社團頁": `<div data-virtualized="false"><div role="article">出售 噴筆 1200</div></div>`,
+		"內文寫了標籤":  `<div role="article">&lt;input type="password" name="pass"&gt; 這樣寫網頁會被盜</div>`,
+		"一般欄位":    `<input type="text" name="q" placeholder="搜尋社團">`,
+	} {
+		if LoginWall(doc) {
+			t.Errorf("%s: want no login wall", name)
+		}
+	}
+}

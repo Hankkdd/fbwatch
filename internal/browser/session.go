@@ -16,7 +16,8 @@ import (
 // 後來加的留言查詢與補抓內文則是完全沒接上熔斷。
 //
 // 所以檢查與停手都收進這裡，呼叫端拿不到繞過的方法：
-//   - 每次載入後，不論等待成功與否，都先看有沒有被導向登入或 checkpoint
+//   - 每次載入後，不論等待成功與否，都先看有沒有被導向登入或 checkpoint，
+//     或網址沒變但頁面蓋著登入框（LoginWall）
 //   - 一旦被導向，Session 永久失效，之後的載入直接回 ErrSessionInvalid，連分頁都不開
 //
 // 失效不會自己恢復。重新登入後要重啟行程，這與熔斷的 halt 一致。
@@ -27,6 +28,7 @@ type Session struct {
 
 	open      func(url string) (*rod.Page, error)
 	loggedOut func(*rod.Page) (bool, string)
+	loginWall func(doc string) bool
 	waitFeed  func(page *rod.Page, timeout, settle time.Duration, ready func(string) bool) (string, error)
 	waitPage  func(page *rod.Page, timeout time.Duration, ready func(string) bool) (string, error)
 }
@@ -37,6 +39,7 @@ func NewSession(b *rod.Browser) *Session {
 	return &Session{
 		open:      func(url string) (*rod.Page, error) { return newPage(b, url) },
 		loggedOut: LoggedOut,
+		loginWall: LoginWall,
 		waitFeed:  WaitForFeed,
 		waitPage:  waitForPage,
 	}
@@ -62,8 +65,13 @@ func (s *Session) load(url string, wait func(*rod.Page) (string, error)) (*rod.P
 	}
 	doc, waitErr := wait(page)
 	// 先看有沒有被導向，再看等待結果：登入頁沒有要等的內容，一定是逾時才回來。
-	if out, to := s.loggedOut(page); out {
+	out, to := s.loggedOut(page)
+	if out {
 		s.invalidate(to)
+		return page, doc, s.Err()
+	}
+	if s.loginWall(doc) {
+		s.invalidate(to + "（網址沒變，但頁面蓋著登入框）")
 		return page, doc, s.Err()
 	}
 	return page, doc, waitErr
