@@ -104,6 +104,27 @@ services:
       - seccomp:unconfined
     restart: unless-stopped
 
+  # 賣貨便輪詢。跟 collector 分開跑：FB 熔斷、Chrome 卡住、帳號被封都不影響它，
+  # 它也不需要瀏覽器，所以用跟 mcp 一樣的最小映像。
+  shops:
+    build:
+      context: .
+      target: shops
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FBWATCH_DSN: postgres://fbwatch:${PG_PASSWORD}@postgres:5432/fbwatch?sslmode=disable
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      FBWATCH_SUMMON_USER_ID: ${FBWATCH_SUMMON_USER_ID:-}
+      FBWATCH_SHOP_INTERVAL: ${FBWATCH_SHOP_INTERVAL:-}
+      TZ: Asia/Taipei
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   # 每天把資料庫備份到宿主機目錄，保留 14 份。理由與設計見 scripts/backup.sh 開頭。
   #
   # 用跟資料庫同一個映像：pg_dump 的版本不能比伺服器舊，綁同一個 tag 就不會錯開。

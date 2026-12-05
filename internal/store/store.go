@@ -40,17 +40,38 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
+// migrateLockKey 是 Migrate 用的 advisory lock 編號，任意但必須固定。
+const migrateLockKey = 7_211_000_001
+
+// Migrate 依序執行所有 migration。
+//
+// collector 與 shops 是兩個容器、同時啟動，都會跑 Migrate。migration 本身寫成可重跑，
+// 但兩邊同時對同一張表 ALTER 或回填仍可能互相卡住或撞到唯一鍵，
+// 所以整段用 advisory lock 排隊：後到的等先到的跑完，再跑一次全是 no-op 的版本。
+// 鎖綁在連線上，必須從同一條連線取得、執行、釋放。
 func (s *Store) Migrate(ctx context.Context) error {
 	entries, err := migrations.ReadDir("migrations")
 	if err != nil {
 		return err
 	}
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrateLockKey); err != nil {
+		return fmt.Errorf("取得 migration 鎖: %w", err)
+	}
+	// 一定要明確釋放：連線歸還 pool 時 session 還活著，鎖不會自己消失。
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrateLockKey)
+	}()
 	for _, e := range entries {
 		b, err := migrations.ReadFile("migrations/" + e.Name())
 		if err != nil {
 			return err
 		}
-		if _, err := s.pool.Exec(ctx, string(b)); err != nil {
+		if _, err := conn.Exec(ctx, string(b)); err != nil {
 			return fmt.Errorf("%s: %w", e.Name(), err)
 		}
 	}

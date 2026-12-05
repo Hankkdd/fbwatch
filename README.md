@@ -11,21 +11,19 @@ removed in 2024, and the Groups API read endpoints closed the same year.
 shipping — has no notification feature at all. Polling is what is left.
 
 ```
-  ┌───────────────────────────────────────────────┐
-  │ collector                                     │
-  │                                               │
-  │  Facebook groups ─┐                           │
-  │  (Chrome via CDP) │                           │
-  │                   ├─▶ parse ─▶ ┌──────────┐   │
-  │  7-11 myship ─────┘            │ Postgres │   │──▶ Discord
-  │  (plain HTTP)                  └────┬─────┘   │    per-group routing
-  │                                     │         │
-  │  photos ──────────────────▶ MinIO   │         │
-  └─────────────────────────────────────┼─────────┘
-                                        │ read-only role
-                                  ┌─────▼─────┐
-                                  │    mcp    │◀── price-comparison bot
-                                  └───────────┘    (separate project)
+  ┌──────────────────────────────┐
+  │ collector                    │
+  │  Facebook groups             │
+  │  (Chrome via CDP) ─▶ parse ──┼─▶ ┌──────────┐
+  │  photos ─▶ MinIO             │   │          │
+  └──────────────────────────────┘   │ Postgres │──▶ Discord
+  ┌──────────────────────────────┐   │          │    per-group routing
+  │ shops                        │   │          │
+  │  7-11 myship (plain HTTP) ───┼─▶ └────┬─────┘
+  └──────────────────────────────┘        │ read-only role
+                                    ┌─────▼─────┐
+                                    │    mcp    │◀── price-comparison bot
+                                    └───────────┘    (separate project)
 ```
 
 Three jobs, deliberately separated. The collector only fetches and stores —
@@ -34,8 +32,10 @@ least, so nothing is allowed to depend on its internals. Notification,
 filtering and dedup read from Postgres. The MCP server is how an agent asks
 "what is this thing actually selling for" without ever touching Facebook.
 
-The two sources are independent: myship needs no login, no browser and no
-session, so when Facebook breaks, storefront tracking keeps working.
+The two sources run as separate services. myship needs no login, no browser
+and no session, so it has its own container with its own polling interval
+(`FBWATCH_SHOP_INTERVAL`, default 3 min). When Facebook halts on a checkpoint,
+Chrome hangs, or the account gets restricted, storefront tracking keeps going.
 
 ## What it does
 
@@ -102,7 +102,7 @@ either if they already exist.
 
 ```bash
 docker compose up -d --build
-# Creates postgres, minio and collector. The MCP service stays off by default.
+# Creates postgres, minio, collector and shops. The MCP service stays off by default.
 ```
 
 Then log in to Facebook once, by hand:
@@ -224,10 +224,10 @@ docker compose run --rm backup once
 Restore everything:
 
 ```bash
-docker compose stop collector mcp backup
+docker compose stop collector shops mcp backup
 docker compose exec -T postgres pg_restore -U fbwatch -d fbwatch \
   --clean --if-exists --no-owner < backups/fbwatch-YYYYMMDD-HHMMSS.dump
-docker compose start collector mcp backup
+docker compose start collector shops mcp backup
 ```
 
 Restore one table whose rows were deleted:

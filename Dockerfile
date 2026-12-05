@@ -15,7 +15,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && CGO_ENABLED=0 go build -o /out/loadprobe ./cmd/loadprobe \
  && CGO_ENABLED=0 go build -o /out/surfaceprobe ./cmd/surfaceprobe \
  && CGO_ENABLED=0 go build -o /out/backfilltitle ./cmd/backfilltitle \
- && CGO_ENABLED=0 go build -o /out/mcp ./cmd/mcp
+ && CGO_ENABLED=0 go build -o /out/mcp ./cmd/mcp \
+ && CGO_ENABLED=0 go build -o /out/shops ./cmd/shops
 
 
 # 比價 bot 查貼文用的 MCP 服務。不需要瀏覽器，用最小的映像。
@@ -24,6 +25,12 @@ FROM gcr.io/distroless/static-debian12:nonroot AS mcp
 COPY --from=build /out/mcp /mcp
 EXPOSE 8080
 ENTRYPOINT ["/mcp"]
+
+
+# 賣貨便輪詢。純 HTTP，不需要瀏覽器，跟 mcp 一樣用最小的映像（內含 CA 憑證與時區資料）。
+FROM gcr.io/distroless/static-debian12:nonroot AS shops
+COPY --from=build /out/shops /shops
+ENTRYPOINT ["/shops"]
 
 
 FROM debian:bookworm-slim
