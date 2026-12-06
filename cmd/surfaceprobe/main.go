@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
 
 	"fbwatch/internal/browser"
 )
@@ -39,7 +38,7 @@ func main() {
 		{"商品分頁", fmt.Sprintf("https://www.facebook.com/groups/%s/", *gid)},
 	}
 
-	b := rod.New().ControlURL(launcher.MustResolveURL(*cdp)).MustConnect()
+	b := browser.Connect(*cdp)
 
 	// id → 各頁面的首次出現時間
 	first := map[string]map[string]time.Time{}

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 
 	"fbwatch/internal/browser"
@@ -27,7 +25,7 @@ func main() {
 		log.Fatal("需要 -url")
 	}
 
-	b := rod.New().ControlURL(launcher.MustResolveURL(*cdp)).MustConnect()
+	b := browser.Connect(*cdp)
 	page, err := b.Page(proto.TargetCreateTarget{URL: "about:blank"})
 	if err != nil {
 		log.Fatal(err)

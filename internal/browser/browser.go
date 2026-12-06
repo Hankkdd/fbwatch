@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/ysmood/gson"
 )
@@ -140,6 +141,20 @@ func waitForPage(page *rod.Page, timeout time.Duration, ready func(string) bool)
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// Connect 連上已在跑的 Chrome，並關掉 rod 預設的裝置模擬。
+//
+// rod 預設對它開的每個分頁套用 devices.LaptopWithMDPIScreen：UA 改成 Mac 上的
+// Chrome 114、Accept-Language 改成 en、清空 Client Hints、視窗縮成 1280×800。
+// 2026-12-06 用指紋檢測站實測才發現我們一直帶著它：同一組登入 cookie，
+// 程式開的分頁看起來是 Mac Chrome 114，人在 noVNC 操作時是 Linux Chrome 155，
+// 而且分頁自己就前後矛盾（UA 說 Mac、navigator.platform 說 Linux、TLS 特徵是 155）。
+// FB 對備用帳號的處分寫的正是「無法建立多個連線階段」。
+//
+// 所有連 CDP 的程式都必須經過這裡，不要直接 rod.New().ControlURL(...)。
+func Connect(cdpURL string) *rod.Browser {
+	return rod.New().ControlURL(launcher.MustResolveURL(cdpURL)).MustConnect().NoDefaultDevice()
 }
 
 // newPage 開一個分頁並導向 url。導向與拉到前景都有上限 ——

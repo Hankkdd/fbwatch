@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
 	"golang.org/x/net/html"
 
 	"fbwatch/internal/blob"
@@ -83,7 +81,7 @@ func main() {
 	}
 
 	// 所有對 FB 的載入都走同一個 Session：任何一條路徑發現登入失效，其他路徑也立刻停手。
-	chrome := rod.New().ControlURL(launcher.MustResolveURL(*cdp)).MustConnect()
+	chrome := browser.Connect(*cdp)
 	sess := browser.NewSession(chrome)
 	// 圖片儲存是加值功能：連不上就不存圖，不該讓整個監控停擺
 	var bs *blob.Store

@@ -17,9 +17,10 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/ysmood/gson"
+
+	"fbwatch/internal/browser"
 )
 
 var (
@@ -53,13 +54,13 @@ func main() {
 		log.Fatal("需要 -url 或 -attach")
 	}
 
-	browser := rod.New().ControlURL(launcher.MustResolveURL(*cdp)).MustConnect()
+	chrome := browser.Connect(*cdp)
 
 	var page *rod.Page
 	var err error
 
 	if *attach != "" {
-		pages, err := browser.Pages()
+		pages, err := chrome.Pages()
 		if err != nil {
 			log.Fatalf("列出分頁失敗: %v", err)
 		}
@@ -74,7 +75,7 @@ func main() {
 			log.Fatalf("找不到網址含 %q 的分頁", *attach)
 		}
 	} else {
-		page, err = browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
+		page, err = chrome.Page(proto.TargetCreateTarget{URL: "about:blank"})
 		if err != nil {
 			log.Fatalf("開分頁失敗: %v", err)
 		}
