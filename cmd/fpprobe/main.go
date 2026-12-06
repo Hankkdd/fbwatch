@@ -57,6 +57,28 @@ const summaryJS = `async () => {
     const fonts = ["Arial","Segoe UI","Calibri","Microsoft JhengHei","PingFang TC","Helvetica Neue","Noto Sans CJK TC","DejaVu Sans","Liberation Sans","Ubuntu"];
     out.fonts = fonts.filter(f => document.fonts.check("12px \"" + f + "\""));
   } catch (e) { out.fonts = String(e); }
+  // CreepJS「like headless」的各項檢查，true 代表看起來像無頭瀏覽器。
+  // 有些在一般 Linux 桌機上本來就是 true（沒有 Web Share、Contacts 等 API），
+  // 要看的是其中可以改的那幾項。
+  const lh = {};
+  lh.noChrome = !("chrome" in window);
+  lh.noPlugins = n.plugins.length === 0;
+  lh.noMimeTypes = n.mimeTypes.length === 0;
+  lh.notificationDenied = typeof Notification !== "undefined" && Notification.permission === "denied";
+  try {
+    const st = await n.permissions.query({ name: "notifications" });
+    lh.permissionsBug = lh.notificationDenied && st.state === "prompt";
+  } catch (e) { lh.permissionsBug = String(e); }
+  lh.prefersLight = matchMedia("(prefers-color-scheme: light)").matches;
+  lh.uaDataBlank = !n.userAgentData || n.userAgentData.brands.length === 0;
+  lh.pdfDisabled = !n.pdfViewerEnabled;
+  lh.noTaskbar = screen.height === screen.availHeight && screen.width === screen.availWidth;
+  lh.viewportIsScreen = innerWidth === screen.width && outerHeight === screen.height;
+  lh.noWebShare = !("share" in n);
+  lh.noContentIndex = !("ContentIndex" in window);
+  lh.noContactsManager = !("contacts" in n);
+  lh.noDownlinkMax = !(n.connection && "downlinkMax" in n.connection);
+  out.likeHeadless = lh;
   return out;
 }`
 

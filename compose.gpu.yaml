@@ -1,0 +1,17 @@
+# 把 NVIDIA 顯示卡接進 collector，讓 Chrome 有真的 WebGL。
+#
+# 需要宿主機裝好 NVIDIA 驅動與 nvidia-container-toolkit（`docker info` 看得到 cdi: nvidia.com/gpu=all）。
+# 沒有 NVIDIA 顯示卡的機器不要疊這個檔，collector 照常跑，只是沒有 WebGL。
+#
+# 啟用方式：在 .env 加一行
+#   COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+# 之後的 docker compose 指令都會自動疊上這個檔。
+#
+# 驗證：docker cp 一份 fpprobe 進容器執行，webgl 欄位應該是 NVIDIA 而不是 null。
+services:
+  collector:
+    gpus: all
+    environment:
+      # graphics 讓 toolkit 把 Vulkan ICD 與 EGL vendor 設定也帶進來，只有 compute 的話 Chrome 找不到顯示卡
+      NVIDIA_DRIVER_CAPABILITIES: all
+      FBWATCH_CHROME_GPU: vulkan

@@ -62,8 +62,21 @@ x11vnc -display "${DISPLAY_NUM}" -rfbport "${VNC_PORT}" -localhost \
 echo "starting noVNC on ${WEB_PORT}"
 websockify --web=/usr/share/novnc "0.0.0.0:${WEB_PORT}" "localhost:${VNC_PORT}" &
 
-echo "starting Chrome"
+# 顯示卡。沒有 GPU 時 Chrome 完全沒有 WebGL，這在指紋上很顯眼：
+# 真人的瀏覽器幾乎都有，沒有的多半是無頭瀏覽器或虛擬機。
+# compose.gpu.yaml 會把 NVIDIA 顯示卡接進來並設 FBWATCH_CHROME_GPU=vulkan。
+# 2026-12-06 在 GB10 上實測只有 ANGLE 走 Vulkan 讀得到真實硬體：
+# 走 GL 會落到 llvmpipe（軟體繪圖），走 EGL 缺 libEGL 直接失敗，SwiftShader 是常見的虛擬機特徵。
+gpu_flags=()
+case "${FBWATCH_CHROME_GPU:-}" in
+  vulkan) gpu_flags=(--ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan) ;;
+  "") ;;
+  *) echo "FATAL: FBWATCH_CHROME_GPU 只接受 vulkan 或留空，收到 ${FBWATCH_CHROME_GPU}" >&2; exit 1 ;;
+esac
+
+echo "starting Chrome ${gpu_flags[*]}"
 DISPLAY="${DISPLAY_NUM}" google-chrome \
+  "${gpu_flags[@]}" \
   --user-data-dir="${PROFILE_DIR}" \
   --remote-debugging-port="${DEBUG_PORT}" \
   --window-size="${WIN_SIZE}" \
