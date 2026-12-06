@@ -9,7 +9,6 @@ set -euo pipefail
 
 DISPLAY_NUM=":99"
 RES="1920x1080x24"
-WIN_SIZE="1920,1080"
 PROFILE_DIR="/profile"
 DEBUG_PORT="9222"
 VNC_PORT="5999"
@@ -46,6 +45,13 @@ echo "starting openbox"
 DISPLAY="${DISPLAY_NUM}" openbox &
 sleep 1
 
+# 工作列。沒有的話 screen.availHeight 等於 screen.height，這是無頭瀏覽器與
+# 虛擬螢幕的典型特徵（CreepJS 的 noTaskbar）；真人的桌面幾乎都有工作列或 dock 佔掉一塊。
+# tint2 會向 WM 宣告它佔用的區域，Chrome 最大化時就會避開它。
+echo "starting tint2"
+DISPLAY="${DISPLAY_NUM}" tint2 >/dev/null 2>&1 &
+sleep 1
+
 auth=(-nopw)
 if [ -n "${VNC_PASSWORD:-}" ]; then
   mkdir -p "$HOME/.vnc"
@@ -79,8 +85,7 @@ DISPLAY="${DISPLAY_NUM}" google-chrome \
   "${gpu_flags[@]}" \
   --user-data-dir="${PROFILE_DIR}" \
   --remote-debugging-port="${DEBUG_PORT}" \
-  --window-size="${WIN_SIZE}" \
-  --window-position=0,0 \
+  --start-maximized \
   --lang=zh-TW \
   --no-first-run \
   --no-default-browser-check \

@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg locales tzdata \
-      xvfb openbox x11vnc novnc websockify \
+      xvfb openbox tint2 x11vnc novnc websockify \
       fonts-noto-cjk
 
 # Chrome 單獨一層：它是最大的一塊（安裝後 427MB），不該被其他套件的變動拖著重來。
