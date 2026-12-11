@@ -54,6 +54,7 @@
 - 回歸測試涵蓋不同商品／貼文 ID、商品錨點先出現、混淆時間網址、空描述、
   其他 Story、跨社團候選及非 Facebook 網域。
 - `go test ./...`。
+- `go vet ./...`。
 - 在獨立、名稱以 `_test` 結尾的 Postgres 測試庫驗證：修正後網址不被
   下一輪商品連結覆蓋、`notified_at` 保持原值、拒絕其他社團的詳情網址。
 - 本機驗證不能代替 iPhone 的 App 跳轉測試；已恢復通知使用的社團網址格式。
@@ -82,3 +83,24 @@ Discord 既有歷史訊息不會隨 DB 更新而自動改寫；後續新通知�
 ```sh
 go run ./cmd/repairlinks -snapshot /path/to/feed.html -group <group-id>
 ```
+
+## 本次修復結果
+
+- 正式庫 25 則受影響資料中，23 則已還原為有明確 ID 對應的社團貼文網址；
+  兩則目前載入 Facebook 詳情頁逾時，無法取得真實貼文 ID，保留原資料。
+  未解析的商品 ID 為 `1121277340728202` 與 `2332699650978227`。
+  逾時不等於已確認刪文或下架，不推測其原因。
+- 兩則重複 `Facebook` 的舊內文都已清除，修復範圍剩餘污染筆數為 0。
+- 實際還原修復前備份到獨立測試庫，逐筆核對全部 25 則的 ID、group ID、
+  `first_seen` 與 `notified_at`，與正式庫完全一致。沒有重發歷史通知。
+- 備份保存在部署目錄的
+  `backups/fbwatch-before-notification-fix-20261211.dump`。
+- 部署映像標記為 `fbwatch-collector:notification-fix-20261211`，
+  舊映像保留為 `fbwatch-collector:before-notification-fix-20261211`。
+  若須回復，將舊映像重新標記成 `fbwatch-collector`，沿用正式服務原本的
+  compose 檔與 project directory，以 `up -d --no-deps --no-build --force-recreate collector`
+  重建 collector。不要直接用主要目錄預設的 compose 設定取代正在使用的 GPU 疊加設定。
+- 修正同時同步至主要專案與正式 collector 的程式分支；既有未提交的其他工作保留。
+- 15:29 新版啟動後的首次社團輪詢成功：解析 1 則、新增 0 則、無錯誤。
+  問題項目再次寫入後仍是正確社團網址、空的乾淨內文與 parser version 2，
+  證實修復不會在下一輪退回商品網址，也沒有把舊項目當新通知。
