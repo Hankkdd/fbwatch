@@ -45,13 +45,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	t := &tools{db: pool, images: images, shops: myship.NewFetcher(), fxc: newFXCache()}
+	t := &tools{db: pool, images: images, shops: myship.NewFetcher(), fxc: newFXCache(), links: newLinkResolver()}
 
 	no, yes := false, true
 	server := mcp.NewServer(&mcp.Implementation{Name: "fbwatch", Version: "1"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "listing",
-		Description: "查 fbwatch 存下來的 FB 社團拍賣貼文。給 FB 貼文連結或貼文 ID，" +
+		Description: "查 fbwatch 存下來的 FB 社團拍賣貼文。給 FB 貼文連結（分享短網址、手機版都可以）或貼文 ID，" +
 			"回傳標題、標價、內文、地區、賣家與商品照片。只查本地資料，不會連到 FB。",
 		// 只讀本地資料庫，不連外
 		Annotations: &mcp.ToolAnnotations{Title: "查 FB 拍賣貼文", ReadOnlyHint: true, OpenWorldHint: &no},

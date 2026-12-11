@@ -66,12 +66,12 @@ type commentsIn struct {
 }
 
 func (t *tools) comments(ctx context.Context, _ *mcp.CallToolRequest, in commentsIn) (*mcp.CallToolResult, any, error) {
-	ref, ok := parseFBRef(in.Ref)
-	if !ok {
-		return textResult("看不懂這個參照，請給 FB 貼文連結或貼文 ID。"), nil, nil
+	ref, link, err := t.links.resolve(ctx, in.Ref)
+	if err != nil {
+		return textResult(refProblem(link, err)), nil, nil
 	}
 	var id, seller string
-	err := t.db.QueryRow(ctx, `
+	err = t.db.QueryRow(ctx, `
 		SELECT l.id, COALESCE(s.name, '')
 		FROM listings l LEFT JOIN sellers s ON s.id = l.seller_id
 		WHERE l.id = $1 OR l.permalink LIKE '%/' || $1 || '/%'
