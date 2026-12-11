@@ -598,7 +598,15 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 			if i == 0 {
 				mention = summon // mention 在第一行，只有第一則需要放行
 			}
-			if err := dc.SendMentioning(ctx, part, mention); err != nil {
+			attemptedAt := time.Now()
+			receipt, sendErr := dc.SendMentioningWithReceipt(ctx, part, mention)
+			if recordErr := st.RecordNotificationAttempt(ctx, store.NotificationAttempt{
+				ListingID: p.ID, PartIndex: i, AttemptedAt: attemptedAt, Outcome: receipt.Outcome,
+				HTTPStatus: receipt.HTTPStatus, ChannelID: receipt.ChannelID, MessageID: receipt.MessageID,
+			}); recordErr != nil {
+				log.Printf("Notification evidence unavailable for %s part %d", p.ID, i)
+			}
+			if err := sendErr; err != nil {
 				// 送失敗就不標記，下一輪整則重送
 				log.Printf("送出 %s 失敗: %v", p.ID, err)
 				failed = true
