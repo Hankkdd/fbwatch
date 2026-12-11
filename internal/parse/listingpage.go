@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 // Detail 是從 listing 詳情頁的內嵌 JSON 取得的資料。
@@ -14,6 +16,7 @@ import (
 // 詳情頁的 DOM 描述同樣被伺服器端截斷（也有「查看更多」），
 // 但內嵌 JSON 裡是完整的，所以不需要任何點擊或互動。
 type Detail struct {
+	Permalink   string // verified group post URL, distinct from the listing ID
 	Description string
 	CreatedAt   time.Time // 精確的 unix 時間，優於 feed 上的相對時間推算
 	Location    string
@@ -63,7 +66,15 @@ type jsonPrice struct {
 //
 // postID 是這頁要看的貼文；照片只取屬於它的，見 extractPhotos。空字串就不篩。
 func ListingPage(doc, postID string) (Detail, bool) {
+	return ListingPageInGroup(doc, postID, "")
+}
+
+// ListingPageInGroup restricts cross-posted listings to the monitored group.
+func ListingPageInGroup(doc, postID, groupID string) (Detail, bool) {
 	var d Detail
+	if root, err := html.Parse(strings.NewReader(doc)); err == nil {
+		d.Permalink = choosePermalink(embeddedPermalinks(root)[postID], groupID)
+	}
 
 	// 商品頁用 redacted_description；一般貼文頁沒有這個欄位，內文在 message.text。
 	var desc jsonText
@@ -102,7 +113,14 @@ func ListingPage(doc, postID string) (Detail, bool) {
 		d.Currency = price.Currency
 	}
 
-	d.Photos = extractPhotos(doc, postID)
+	photoPostID := postID
+	if link := d.Permalink; link != "" {
+		// The database identity remains the commerce ID. Photo ownership in
+		// embedded Stories uses the different post ID.
+		m := reGroupPostPath.FindStringSubmatch(strings.TrimPrefix(link, "https://www.facebook.com"))
+		photoPostID = m[2]
+	}
+	d.Photos = extractPhotos(doc, photoPostID)
 	return d, d.Description != "" || !d.CreatedAt.IsZero()
 }
 

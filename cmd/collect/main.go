@@ -346,7 +346,7 @@ func fetchBodies(ctx context.Context, st *store.Store, sess *browser.Session, bs
 			continue
 		}
 		dumpDetail(detailDumpDir, p.ID, doc)
-		detail, ok := parse.ListingPage(doc, p.ID)
+		detail, ok := parse.ListingPageInGroup(doc, p.ID, p.GroupID)
 		if !ok {
 			log.Printf("補抓 %s：頁面沒有商品資料，略過", p.ID)
 			continue
@@ -524,6 +524,11 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 	var sent, filtered []string
 	var deduped int
 	for _, p := range pending {
+		// Commerce links can route phones to an unavailable Marketplace page.
+		// Give the existing detail fetch a chance to resolve the real post URL.
+		if !p.BodyFinal && strings.Contains(p.Permalink, "/commerce/listing/") {
+			continue
+		}
 		// 關鍵字與主題過濾都要比對標題 ——「售如標題」的貼文，
 		// 真正的內容只出現在標題裡。
 		matchText := p.Title + "\n" + p.Body
@@ -751,7 +756,7 @@ func fetch(sess *browser.Session, gid string, wait time.Duration) ([]parse.Listi
 	if err != nil {
 		return nil, err
 	}
-	return parse.Articles(root), nil
+	return parse.ArticlesForGroup(root, gid), nil
 }
 
 // firstLine 取第一行有內容的文字，給日誌用。
