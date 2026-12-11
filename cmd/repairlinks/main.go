@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/launcher"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/net/html"
 
@@ -76,7 +78,9 @@ func main() {
 		log.Fatal(err)
 	}
 	rows.Close()
-	sess := browser.NewSession(browser.Connect("http://127.0.0.1:9222"))
+	// Also builds on older branches that do not yet expose browser.Connect.
+	chrome := rod.New().ControlURL(launcher.MustResolveURL("http://127.0.0.1:9222")).MustConnect().NoDefaultDevice()
+	sess := browser.NewSession(chrome)
 	failed := 0
 	for n, i := range items {
 		if n > 0 {
