@@ -17,7 +17,7 @@ import (
 
 // ParserVersion 在解析邏輯有語意變動時遞增，
 // 讓之後能只對舊版本的列重跑解析，不必全量重算。
-const ParserVersion = 1
+const ParserVersion = 2
 
 // embed 不能引用上層目錄，所以 migrations 放在套件底下。
 //
@@ -110,6 +110,11 @@ func (s *Store) Upsert(ctx context.Context, groupID string, l parse.Listing, now
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15)
 		ON CONFLICT (id) DO UPDATE SET
 			last_seen = EXCLUDED.last_seen,
+			parser_version = EXCLUDED.parser_version,
+			-- A later feed may expose the post URL. Never regress a resolved
+			-- post back to its commerce attachment URL on the next poll.
+			permalink = CASE WHEN EXCLUDED.permalink LIKE 'https://www.facebook.com/groups/%'
+			                 THEN EXCLUDED.permalink ELSE listings.permalink END,
 			status    = EXCLUDED.status,
 			price     = COALESCE(EXCLUDED.price, listings.price),
 			body_feed = EXCLUDED.body_feed,
@@ -244,9 +249,9 @@ func (s *Store) UpdateBody(ctx context.Context, id string, d parse.Detail) error
 
 	// 標題要一起算進鍵裡，從資料庫讀而不是由呼叫端傳：標題在 upsert 就寫好了，
 	// 多一個參數就多一個忘記帶的機會，而漏帶只會讓鍵變弱，不會報錯。
-	var title string
+	var title, groupID string
 	if err := s.pool.QueryRow(ctx,
-		`SELECT COALESCE(title, '') FROM listings WHERE id = $1`, id).Scan(&title); err != nil {
+		`SELECT COALESCE(title, ''), group_id FROM listings WHERE id = $1`, id).Scan(&title, &groupID); err != nil {
 		return err
 	}
 
@@ -263,11 +268,16 @@ func (s *Store) UpdateBody(ctx context.Context, id string, d parse.Detail) error
 			posted_at_exact = (posted_at_exact OR $7 IS NOT NULL),
 			-- 去重的判準，由標題與完整內文一起算出。要等完整內文 —— feed 版是截斷的，
 			-- 同一個賣家用模板發的兩則不同商品，feed 前綴會一模一樣。
-			content_key  = COALESCE($8, content_key)
+			content_key  = COALESCE($8, content_key),
+			permalink    = COALESCE($9, permalink),
+			-- Repair legacy fallback text for empty-description posts too.
+			body_feed    = CASE WHEN body_feed LIKE 'Facebook Facebook Facebook%'
+			                    THEN '' ELSE body_feed END
 		WHERE id = $1`,
 		id, d.Description, price, status,
 		nullableStr(d.Location), nullableStr(d.Currency), createdAt,
-		nullableStr(ContentKey(title, d.Description)))
+		nullableStr(ContentKey(title, d.Description)),
+		nullableStr(parse.GroupPostPermalink(d.Permalink, groupID)))
 	return err
 }
 

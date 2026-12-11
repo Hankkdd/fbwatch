@@ -57,7 +57,17 @@ func Articles(doc *html.Node) []Listing {
 
 // ArticlesAt 與 Articles 相同，但以指定的時間換算相對時間戳記。測試用。
 func ArticlesAt(doc *html.Node, now time.Time) []Listing {
+	return articlesAt(doc, now, "")
+}
+
+// ArticlesForGroup also resolves commerce attachments to posts in this group.
+func ArticlesForGroup(doc *html.Node, groupID string) []Listing {
+	return articlesAt(doc, time.Now(), groupID)
+}
+
+func articlesAt(doc *html.Node, now time.Time, groupID string) []Listing {
 	idx := buildLabelIndex(doc) // 時間戳記的隱藏節點在 feed 之外，索引要用整份文件
+	permalinks := embeddedPermalinks(doc)
 
 	// 只在動態牆容器裡面找。data-virtualized 是 FB 給所有虛擬列表的通用標記，
 	// 不是「這是貼文」的意思 —— Messenger 的聊天訊息列表也帶它，
@@ -71,7 +81,10 @@ func ArticlesAt(doc *html.Node, now time.Time) []Listing {
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode && hasAttr(n, "data-virtualized") {
-			if l, ok := fromArticle(n); ok {
+			if l, ok := fromArticle(n, groupID); ok {
+				if link := choosePermalink(permalinks[l.ID], groupID); link != "" {
+					l.Permalink = link
+				}
 				// 時間戳記的文字不在卡片裡 —— 卡片內的時間連結用 aria-labelledby
 				// 指向 body 底下的隱藏節點，可見文字由無障礙名稱呈現。
 				if t, ok := resolvePostedAt(collectLabelRefs(n), idx, now); ok {
@@ -150,7 +163,7 @@ func hasAttr(n *html.Node, key string) bool {
 	return false
 }
 
-func fromArticle(n *html.Node) (Listing, bool) {
+func fromArticle(n *html.Node, groupID string) (Listing, bool) {
 	l := Listing{Price: -1, Kind: "post"}
 
 	// 內文只取 story_message 子樹。整張卡片含大量圖示與輔助標籤文字，會污染內容。
@@ -158,16 +171,18 @@ func fromArticle(n *html.Node) (Listing, bool) {
 		l.Text = normalize(text(msg))
 	}
 	full := normalize(text(n))
-	if l.Text == "" {
-		l.Text = full
-	}
+	// Empty descriptions are valid. The full card includes hidden Facebook
+	// labels, timestamps and buttons, none of which belong in a notification.
 
 	for _, a := range anchors(n) {
 		if m := reListing.FindStringSubmatch(a.href); m != nil && l.ID == "" {
 			l.ID, l.Kind, l.Permalink = m[1], "listing", "https://www.facebook.com/commerce/listing/"+m[1]+"/"
 		}
-		if m := rePost.FindStringSubmatch(a.href); m != nil && l.ID == "" {
-			l.ID = m[1]
+		if m := rePost.FindStringSubmatch(a.href); m != nil && !strings.Contains(l.Permalink, "/groups/") &&
+			GroupPostPermalink(absURL(a.href), groupID) != "" {
+			if l.ID == "" {
+				l.ID = m[1]
+			}
 			l.Permalink = absURL(a.href)
 		}
 		// 賣家 id 與名稱要分開判斷：同一個使用者在卡片裡有兩個連結，
@@ -203,6 +218,9 @@ func fromArticle(n *html.Node) (Listing, bool) {
 	}
 	l.Status = DetectStatus(l.Text, l.NTTag)
 	l.Title = ExtractTitle(n)
+	if l.Text == "" {
+		l.Status = DetectStatus(l.Title, l.NTTag)
+	}
 
 	// 只存容器本身的 HTML。整頁 4MB×每日近千次輪詢不可行，而重新解析只需要這塊。
 	var buf strings.Builder

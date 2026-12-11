@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && CGO_ENABLED=0 go build -o /out/loadprobe ./cmd/loadprobe \
  && CGO_ENABLED=0 go build -o /out/surfaceprobe ./cmd/surfaceprobe \
  && CGO_ENABLED=0 go build -o /out/backfilltitle ./cmd/backfilltitle \
+ && CGO_ENABLED=0 go build -o /out/repairlinks ./cmd/repairlinks \
  && CGO_ENABLED=0 go build -o /out/mcp ./cmd/mcp \
  && CGO_ENABLED=0 go build -o /out/shops ./cmd/shops
 
