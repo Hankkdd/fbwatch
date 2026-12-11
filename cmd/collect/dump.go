@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -42,6 +43,8 @@ func pruneDumps(dir string, keep int) {
 	}
 	sort.Slice(files, func(i, j int) bool { return mtime[files[i]] > mtime[files[j]] })
 	for _, f := range files[keep:] {
-		os.Remove(f)
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("Failed to remove detail dump %s: %v", f, err)
+		}
 	}
 }
