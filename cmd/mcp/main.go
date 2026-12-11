@@ -51,10 +51,12 @@ func main() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fbwatch", Version: "1"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "listing",
-		Description: "查 fbwatch 存下來的 FB 社團拍賣貼文。給 FB 貼文連結（分享短網址、手機版都可以）或貼文 ID，" +
-			"回傳標題、標價、內文、地區、賣家與商品照片。只查本地資料，不會連到 FB。",
-		// 只讀本地資料庫，不連外
-		Annotations: &mcp.ToolAnnotations{Title: "查 FB 拍賣貼文", ReadOnlyHint: true, OpenWorldHint: &no},
+		Description: "查 FB 貼文。給 FB 貼文連結（分享短網址、手機版都可以）或貼文 ID。" +
+			"fbwatch 收錄過的社團拍賣貼文直接回傳標題、標價、內文、地區、賣家與商品照片；" +
+			"沒收錄的（別的社團、粉專、朋友分享）會用監控的瀏覽器即時開一次，回傳內文、照片和留言，" +
+			"要等十幾秒，而且每小時有次數上限，不要為了同一篇重複呼叫。",
+		// 收錄過的只讀本地資料庫；沒收錄的會請 collector 開 FB
+		Annotations: &mcp.ToolAnnotations{Title: "查 FB 貼文", ReadOnlyHint: true, OpenWorldHint: &yes},
 	}, t.listing)
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "shop",
@@ -79,8 +81,8 @@ func main() {
 	t.cmts = newCommentsClient(envOr("FBWATCH_COMMENTS_URL", "http://collector:8090"), mustEnv("FBWATCH_MCP_TOKEN"))
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "comments",
-		Description: "讀 FB 社團貼文的留言（誰留言、回覆誰、內容，並標出哪則是賣家留的）。給 FB 貼文連結或 ID。" +
-			"每次都即時開一次貼文頁，要等十幾秒。用在判斷是否已售出、有人喊單、賣家補充價格時。",
+		Description: "讀 FB 貼文的留言（誰留言、回覆誰、內容；收錄過的貼文會標出哪則是賣家留的）。給 FB 貼文連結或 ID。" +
+			"每次都即時開一次貼文頁，要等十幾秒，每小時有次數上限。用在判斷是否已售出、有人喊單、賣家補充價格時。",
 		Annotations: &mcp.ToolAnnotations{Title: "讀貼文留言", ReadOnlyHint: true, OpenWorldHint: &yes},
 	}, t.comments)
 

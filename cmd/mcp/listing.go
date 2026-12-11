@@ -53,6 +53,10 @@ type listingRow struct {
 
 func (t *tools) listing(ctx context.Context, _ *mcp.CallToolRequest, in listingIn) (*mcp.CallToolResult, any, error) {
 	id, link, err := t.links.resolve(ctx, in.Ref)
+	if errors.Is(err, errOpaqueID) {
+		// 混淆 ID 對不到本地資料，但開頁面看得到
+		return t.fetchLive(ctx, link, in.MaxImages), nil, nil
+	}
 	if err != nil {
 		return textResult(refProblem(link, err)), nil, nil
 	}
@@ -71,7 +75,7 @@ func (t *tools) listing(ctx context.Context, _ *mcp.CallToolRequest, in listingI
 		LIMIT 1`, id).Scan(&r.ID, &r.Permalink, &r.Title, &r.Body, &r.Status, &r.Location,
 		&r.Seller, &r.Group, &r.NTTag, &r.PostedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return textResult(fmt.Sprintf("fbwatch 沒有收錄貼文 %s（%s）。可能不是監控中的社團，或是太久以前的貼文。", id, link)), nil, nil
+		return t.fetchLive(ctx, link, in.MaxImages), nil, nil
 	}
 	if err != nil {
 		return nil, nil, err

@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -43,22 +41,8 @@ type commentsResult struct {
 
 func (c *commentsClient) fetch(ctx context.Context, id string) (commentsResult, int, string, error) {
 	var out commentsResult
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/comments?id="+url.QueryEscape(id), nil)
-	if err != nil {
-		return out, 0, "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return out, 0, "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return out, resp.StatusCode, strings.TrimSpace(string(msg)), nil
-	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
-	return out, resp.StatusCode, "", err
+	code, msg, err := c.get(ctx, "/comments?id="+url.QueryEscape(id), &out)
+	return out, code, msg, err
 }
 
 type commentsIn struct {
@@ -67,6 +51,10 @@ type commentsIn struct {
 
 func (t *tools) comments(ctx context.Context, _ *mcp.CallToolRequest, in commentsIn) (*mcp.CallToolResult, any, error) {
 	ref, link, err := t.links.resolve(ctx, in.Ref)
+	if errors.Is(err, errOpaqueID) {
+		// 沒收錄的貼文改用即時抓取，結果裡就有留言；照片在這裡用不到
+		return t.fetchLive(ctx, link, -1), nil, nil
+	}
 	if err != nil {
 		return textResult(refProblem(link, err)), nil, nil
 	}
@@ -78,7 +66,7 @@ func (t *tools) comments(ctx context.Context, _ *mcp.CallToolRequest, in comment
 		ORDER BY (l.id = $1) DESC
 		LIMIT 1`, ref).Scan(&id, &seller)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return textResult(fmt.Sprintf("fbwatch 沒有收錄貼文 %s，只能查監控中社團的貼文。", ref)), nil, nil
+		return t.fetchLive(ctx, link, -1), nil, nil
 	}
 	if err != nil {
 		return nil, nil, err

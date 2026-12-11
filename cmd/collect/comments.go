@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"math/rand"
 	"net/http"
@@ -57,9 +58,10 @@ type commentServer struct {
 	sess  *browser.Session
 	token string
 
-	mu   sync.Mutex
-	last time.Time // 上次實際開頁的時間
-	load func(ctx context.Context, url string) (string, error)
+	mu     sync.Mutex
+	last   time.Time   // 上次實際開頁的時間
+	recent []time.Time // 最近一小時 bot 觸發的開頁，見 takeQuota
+	load   func(ctx context.Context, url string) (string, error)
 }
 
 func newCommentServer(st interface {
@@ -74,7 +76,7 @@ func newCommentServer(st interface {
 var errBusy = errors.New("瀏覽器忙碌中")
 
 func (s *commentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
+	if !s.authorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -86,11 +88,24 @@ func (s *commentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), commentsDeadline)
 	defer cancel()
 	resp, err := s.get(ctx, id)
+	writeResult(w, "留言查詢 "+id, resp, err)
+}
+
+func (s *commentServer) authorized(r *http.Request) bool {
+	return s.token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) == 1
+}
+
+// writeResult 把結果或錯誤寫回去。錯誤訊息是給 bot 看的，要說清楚該等還是該放棄。
+func writeResult(w http.ResponseWriter, what string, resp any, err error) {
 	switch {
 	case err == nil:
 		w.Header().Set("Content-Type", "application/json")
 		// 標頭已送出，寫到一半失敗也沒有能回給對方的了。
 		_ = json.NewEncoder(w).Encode(resp)
+	case errors.Is(err, errQuota):
+		http.Error(w, fmt.Sprintf("這一小時 bot 已經開了 %d 次 FB 頁面，達到上限；為了保護帳號，一小時後再查", botHourlyMax), http.StatusTooManyRequests)
+	case errors.Is(err, errNoPost):
+		http.Error(w, "頁面打開了但沒有貼文內容：可能已刪除、不公開，或帳號沒有權限看", http.StatusNotFound)
 	case errors.Is(err, store.ErrNotFound):
 		http.Error(w, "fbwatch 沒有收錄這篇貼文", http.StatusNotFound)
 	case errors.Is(err, errBusy), errors.Is(err, context.DeadlineExceeded):
@@ -100,7 +115,7 @@ func (s *commentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errHalted):
 		http.Error(w, "監控已熔斷（登入失效或被擋），暫停開任何 FB 頁面", http.StatusServiceUnavailable)
 	default:
-		log.Printf("留言查詢 %s 失敗: %v", id, err)
+		log.Printf("%s 失敗: %v", what, err)
 		http.Error(w, "抓取失敗："+firstLine(err.Error()), http.StatusBadGateway)
 	}
 }
@@ -120,31 +135,7 @@ func (s *commentServer) get(ctx context.Context, id string) (commentsResponse, e
 	if err != nil {
 		return commentsResponse{}, err
 	}
-
-	if !lockWithContext(ctx, &browserMu) {
-		return commentsResponse{}, errBusy
-	}
-	defer browserMu.Unlock()
-	if halted.Load() { // 排隊期間主迴圈可能剛熔斷
-		return commentsResponse{}, errHalted
-	}
-
-	// 兩次開頁之間的最小間隔，加一點隨機，不要像機器一樣準時
-	s.mu.Lock()
-	wait := time.Until(s.last.Add(commentsGap + time.Duration(rand.Intn(5000))*time.Millisecond))
-	s.mu.Unlock()
-	if wait > 0 {
-		select {
-		case <-ctx.Done():
-			return commentsResponse{}, errBusy
-		case <-time.After(wait):
-		}
-	}
-	s.mu.Lock()
-	s.last = time.Now()
-	s.mu.Unlock()
-
-	doc, err := s.load(ctx, permalink)
+	doc, err := s.open(ctx, permalink)
 	if err != nil {
 		return commentsResponse{}, err
 	}
@@ -159,6 +150,71 @@ func (s *commentServer) get(ctx context.Context, id string) (commentsResponse, e
 	}
 	log.Printf("留言查詢 %s：%d 則（標示共 %d 則）", id, len(c.List), c.Total)
 	return resp, nil
+}
+
+// errQuota 表示這一小時 bot 觸發的開頁次數用完了。
+var errQuota = errors.New("本小時查詢次數已用完")
+
+// open 是 bot 觸發開頁的唯一入口（留言、貼文現抓都走這裡）：
+// 熔斷就拒絕、排隊等瀏覽器、守最小間隔與每小時上限，最後才開頁。
+func (s *commentServer) open(ctx context.Context, url string) (string, error) {
+	if halted.Load() {
+		return "", errHalted
+	}
+	if err := s.sessionErr(); err != nil {
+		return "", err
+	}
+	if !s.takeQuota(time.Now()) {
+		return "", errQuota
+	}
+	if !lockWithContext(ctx, &browserMu) {
+		return "", errBusy
+	}
+	defer browserMu.Unlock()
+	if halted.Load() { // 排隊期間主迴圈可能剛熔斷
+		return "", errHalted
+	}
+
+	// 兩次開頁之間的最小間隔，加一點隨機，不要像機器一樣準時
+	s.mu.Lock()
+	wait := time.Until(s.last.Add(commentsGap + time.Duration(rand.Intn(5000))*time.Millisecond))
+	s.mu.Unlock()
+	if wait > 0 {
+		select {
+		case <-ctx.Done():
+			return "", errBusy
+		case <-time.After(wait):
+		}
+	}
+	s.mu.Lock()
+	s.last = time.Now()
+	s.mu.Unlock()
+
+	return s.load(ctx, url)
+}
+
+// botHourlyMax 是 bot 觸發的開頁每小時上限，留言與貼文現抓共用。
+// 新帳號的輪詢一小時約 5 次社團頁；bot 再多開十幾次已經是兩三倍，不能再多。
+const botHourlyMax = 12
+
+// takeQuota 記一次開頁，超過上限就回 false。排隊失敗也算一次：
+// 額度是用來限制 bot 的請求頻率，不是精確計算實際開了幾頁。
+func (s *commentServer) takeQuota(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cut := now.Add(-time.Hour)
+	kept := s.recent[:0]
+	for _, t := range s.recent {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	s.recent = kept
+	if len(s.recent) >= botHourlyMax {
+		return false
+	}
+	s.recent = append(s.recent, now)
+	return true
 }
 
 // loadPage 用已登入的 Chrome 開貼文頁，等本體出現後再給留言一點時間渲染。
@@ -222,6 +278,7 @@ func serveComments(addr string, s *commentServer) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/comments", s)
+	mux.HandleFunc("/post", s.servePost)
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("留言查詢端點 %s", addr)
 	if err := srv.ListenAndServe(); err != nil {
