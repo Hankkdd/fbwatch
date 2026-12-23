@@ -37,13 +37,34 @@ const (
 	AlertAfterTrunc = 3  // 截斷類：商品數掉四成以上
 )
 
+// OfflineRecheck 是賣場下架後多久回去看一次。賣家常常只是暫時關店，
+// 所以不能就此不管；但每輪都看又只是在打一個已知關著的頁面。
+const OfflineRecheck = 30 * time.Minute
+
+// shopStore 是 Watcher 用到的資料庫操作，抽出來讓測試不必接 Postgres。
+type shopStore interface {
+	EnabledShops(ctx context.Context) ([]store.Shop, error)
+	MarkShopOffline(ctx context.Context, id string, at time.Time) error
+	MarkShopOnline(ctx context.Context, id string) error
+	SyncShopItems(ctx context.Context, shopID string, items []myship.Item, now time.Time) (events int, seeded bool, err error)
+	PendingShopEvents(ctx context.Context, limit int) ([]store.ShopEvent, error)
+	MarkShopEventsNotified(ctx context.Context, ids []int64, now time.Time) error
+	MarkAllShopEventsNotified(ctx context.Context, shopID string, now time.Time) error
+	EnabledKeywords(ctx context.Context) ([]keyword.Rule, error)
+	RecordPoll(ctx context.Context, groupID string, ranAt time.Time, parsed, newItems int, dur time.Duration, runErr error) error
+}
+
 // Watcher 跨輪保留每個賣場的連續失敗計數，所以整個行程只建一個。
 type Watcher struct {
-	st       *store.Store
+	st       shopStore
 	dc       *notify.Discord
 	summonID string
 	fetcher  *myship.Fetcher
 	fails    *Failures
+	now      func() time.Time
+
+	// offlineChecked 是下架中的賣場上次檢查的時間。只放記憶體：重啟後多看一次無妨。
+	offlineChecked map[string]time.Time
 
 	// Beat 在每個賣場開始前呼叫，給呼叫端接看門狗用。可以是 nil。
 	Beat func(where string)
@@ -51,7 +72,14 @@ type Watcher struct {
 
 // New 建立 Watcher。summonID 是比價 bot 的 Discord 使用者 ID，空字串代表不召喚。
 func New(st *store.Store, dc *notify.Discord, summonID string) *Watcher {
-	return &Watcher{st: st, dc: dc, summonID: summonID, fetcher: myship.NewFetcher(), fails: NewFailures()}
+	return newWatcher(st, dc, summonID)
+}
+
+func newWatcher(st shopStore, dc *notify.Discord, summonID string) *Watcher {
+	return &Watcher{
+		st: st, dc: dc, summonID: summonID, fetcher: myship.NewFetcher(), fails: NewFailures(),
+		now: time.Now, offlineChecked: map[string]time.Time{},
+	}
 }
 
 func (w *Watcher) beat(where string) {
@@ -114,23 +142,27 @@ func (w *Watcher) Run(ctx context.Context) error {
 	if err != nil || len(shops) == 0 {
 		return err
 	}
-	now := time.Now()
+	now := w.now()
 
 	for _, sh := range shops {
+		if sh.OfflineSince != nil {
+			if now.Sub(w.offlineChecked[sh.ID]) < OfflineRecheck {
+				continue
+			}
+			w.offlineChecked[sh.ID] = now
+		}
+
 		// 逐個賣場報到：賣場數量會成長，整批算一次的話總耗時遲早超過看門狗上限
 		w.beat("賣貨便 " + sh.ID)
 
 		start := time.Now()
 		items, err := w.fetcher.Fetch(ctx, sh.ID)
 		if errors.Is(err, myship.ErrShopOffline) {
-			// 賣家把賣場關了。這不是會自己好的錯誤，重試只是浪費 ——
-			// 講一次、停止追蹤，要回來再手動打開。
-			log.Printf("[賣貨便 %s] %s，停止追蹤", sh.ID, err)
+			// 賣家把賣場關了。講一次，之後降成低頻檢查，等它重新上架。
 			w.record(ctx, sh.ID, start, 0, 0, err)
-			if e := w.st.DisableShop(ctx, sh.ID, "賣家下架，"+now.Format("2006-01-02")+" 自動停止追蹤"); e != nil {
-				log.Printf("[賣貨便 %s] 停用失敗: %v", sh.ID, e)
+			if sh.OfflineSince == nil {
+				w.goOffline(ctx, sh, now)
 			}
-			w.alert(ctx, fmt.Sprintf("🏪 **%s** 的賣場已被賣家下架，已停止追蹤。\n賣家重新上架後要手動把 `enabled` 打開。", sh.Name))
 			w.fails.OK(sh.ID)
 			continue
 		}
@@ -142,6 +174,9 @@ func (w *Watcher) Run(ctx context.Context) error {
 				w.alert(ctx, fmt.Sprintf("⚠️ **%s** 連續 %d 次抓取失敗 —— %s：\n`%v`",
 					sh.Name, after, headline, err))
 			}
+			continue
+		}
+		if sh.OfflineSince != nil && !w.backOnline(ctx, sh, now) {
 			continue
 		}
 		n, seeded, err := w.st.SyncShopItems(ctx, sh.ID, items, now)
@@ -171,6 +206,42 @@ func (w *Watcher) Run(ctx context.Context) error {
 		log.Printf("[賣貨便 %s] %d 件，變動 %d 筆", sh.ID, len(items), n)
 	}
 	return w.sendEvents(ctx)
+}
+
+// goOffline 記下賣場已下架並通知。寫不進去就先不通知，下一輪會再走到這裡。
+func (w *Watcher) goOffline(ctx context.Context, sh store.Shop, now time.Time) {
+	if err := w.st.MarkShopOffline(ctx, sh.ID, now); err != nil {
+		log.Printf("[賣貨便 %s] 下架紀錄寫入失敗: %v", sh.ID, err)
+		return
+	}
+	w.offlineChecked[sh.ID] = now
+	w.alert(ctx, fmt.Sprintf("🏪 **%s** 的賣場已被賣家下架。\n每 %d 分鐘會回去看一次，重新上架就自動恢復追蹤。",
+		sh.Name, int(OfflineRecheck.Minutes())))
+}
+
+// backOnline 恢復追蹤並通知。寫不進去就回傳 false，下一輪再試。
+func (w *Watcher) backOnline(ctx context.Context, sh store.Shop, now time.Time) bool {
+	delete(w.offlineChecked, sh.ID)
+	if err := w.st.MarkShopOnline(ctx, sh.ID); err != nil {
+		log.Printf("[賣貨便 %s] 恢復追蹤寫入失敗: %v", sh.ID, err)
+		return false
+	}
+	w.alert(ctx, fmt.Sprintf("🏪 **%s** 的賣場重新上架了，已恢復追蹤。\n下架了 %s，這段期間的變動會接著通知。",
+		sh.Name, offlineFor(now.Sub(*sh.OfflineSince))))
+	return true
+}
+
+// offlineFor 把下架時間寫成人看的長度，只留最大的兩個單位。
+func offlineFor(d time.Duration) string {
+	d = d.Round(time.Minute)
+	days, hours, mins := int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d 天 %d 小時", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%d 小時 %d 分鐘", hours, mins)
+	}
+	return fmt.Sprintf("%d 分鐘", mins)
 }
 
 // record 把一次賣場輪詢寫進 poll_runs，沿用 FB 那張表。

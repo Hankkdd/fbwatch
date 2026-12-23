@@ -21,12 +21,14 @@ var ErrIncompleteFetch = errors.New("抓取不完整")
 type Shop struct {
 	ID   string
 	Name string
+	// OfflineSince 是賣家把賣場下架的時間，nil 代表營業中。
+	OfflineSince *time.Time
 }
 
-// EnabledShops 回傳要監控的賣貨便賣場。每輪重讀，改 enabled 即時生效。
+// EnabledShops 回傳要監控的賣貨便賣場，包含暫時下架的。每輪重讀，改 enabled 即時生效。
 func (s *Store) EnabledShops(ctx context.Context) ([]Shop, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, COALESCE(NULLIF(label,''), name, '') FROM shops WHERE enabled ORDER BY added_at`)
+		`SELECT id, COALESCE(NULLIF(label,''), name, ''), offline_since FROM shops WHERE enabled ORDER BY added_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +37,7 @@ func (s *Store) EnabledShops(ctx context.Context) ([]Shop, error) {
 	var out []Shop
 	for rows.Next() {
 		var sh Shop
-		if err := rows.Scan(&sh.ID, &sh.Name); err != nil {
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.OfflineSince); err != nil {
 			return nil, err
 		}
 		out = append(out, sh)
@@ -316,15 +318,17 @@ func (s *Store) EnabledKeywords(ctx context.Context) ([]keyword.Rule, error) {
 	return out, rows.Err()
 }
 
-// DisableShop 停止追蹤一個賣場，並把原因寫進 note。
+// MarkShopOffline 記下賣場被賣家下架的時間。已經記過的保留原本的時間。
 //
-// 用在賣家把賣場整個關掉：那不是暫時的錯誤，重試不會好，
-// 繼續試只會每分鐘在日誌裡留一行沒人看的失敗。
-func (s *Store) DisableShop(ctx context.Context, id, reason string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE shops
-		SET enabled = FALSE,
-		    note = trim(both ' ' from COALESCE(note,'') || ' | ' || $2)
-		WHERE id = $1 AND enabled`, id, reason)
+// 不動 enabled：那是使用者的決定，賣家暫時關店不該替他改掉。
+func (s *Store) MarkShopOffline(ctx context.Context, id string, at time.Time) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE shops SET offline_since = $2 WHERE id = $1 AND offline_since IS NULL`, id, at)
+	return err
+}
+
+// MarkShopOnline 清掉下架紀錄，賣場回到正常的輪詢節奏。
+func (s *Store) MarkShopOnline(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE shops SET offline_since = NULL WHERE id = $1`, id)
 	return err
 }
