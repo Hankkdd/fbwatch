@@ -168,3 +168,53 @@ func cleanShop(t *testing.T, st *Store, ctx context.Context) {
 		}
 	}
 }
+
+// 賣家下架只記時間，不動 enabled；重複標記要保留第一次的時間，
+// 否則恢復時會說錯下架了多久。
+func TestShopOfflineRoundTrip(t *testing.T) {
+	st, ctx := testStore(t)
+	const id = "GMOFFLINE"
+	cleanup := func() {
+		if _, err := st.pool.Exec(ctx, `DELETE FROM shops WHERE id = $1`, id); err != nil {
+			t.Errorf("清理失敗: %v", err)
+		}
+	}
+	cleanup()
+	defer cleanup()
+	if err := st.AddShop(ctx, id, "測試賣場", ""); err != nil {
+		t.Fatal(err)
+	}
+	offlineSince := func() *time.Time {
+		t.Helper()
+		shops, err := st.EnabledShops(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sh := range shops {
+			if sh.ID == id {
+				return sh.OfflineSince
+			}
+		}
+		t.Fatal("賣場從啟用清單消失了")
+		return nil
+	}
+
+	if got := offlineSince(); got != nil {
+		t.Fatalf("新賣場不該是下架狀態，實得 %v", got)
+	}
+	first := time.Now().Truncate(time.Second)
+	for _, at := range []time.Time{first, first.Add(time.Hour)} {
+		if err := st.MarkShopOffline(ctx, id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := offlineSince(); got == nil || !got.Equal(first) {
+		t.Fatalf("該保留第一次下架的時間 %v，實得 %v", first, got)
+	}
+	if err := st.MarkShopOnline(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := offlineSince(); got != nil {
+		t.Fatalf("恢復後該清掉下架時間，實得 %v", got)
+	}
+}
