@@ -101,6 +101,9 @@ func (t *tools) market(ctx context.Context, _ *mcp.CallToolRequest, in marketIn)
 		posts = append(posts, p)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
 	posts = dedupePosts(posts, in.Keywords, limit)
 
 	rows, err = t.db.Query(ctx, `
@@ -125,6 +128,9 @@ func (t *tools) market(ctx context.Context, _ *mcp.CallToolRequest, in marketIn)
 		items = append(items, it)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
 
 	return textResult(formatMarket(in.Keywords, days, posts, items)), nil, nil
 }

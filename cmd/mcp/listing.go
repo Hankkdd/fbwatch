@@ -177,6 +177,9 @@ func (t *tools) listingImages(ctx context.Context, listingID string, limit int) 
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		log.Printf("listing %s: 照片清單沒讀完: %v", listingID, err)
+	}
 
 	var out []mcp.Content
 	for _, k := range keys {
