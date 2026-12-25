@@ -12,11 +12,18 @@ linters:
     - unused
     - depguard
     - forbidigo
+    - rowserrcheck
 
   settings:
     staticcheck:
       # SA = bugs. The S/ST/QF groups are simplification and style.
       checks: ["SA*"]
+
+    rowserrcheck:
+      # A connection lost mid-read just ends the rows.Next loop, so without rows.Err the result is
+      # silently short. Only database/sql is checked by default; this repo uses pgx.
+      packages:
+        - github.com/jackc/pgx/v5
 
     depguard:
       rules:
