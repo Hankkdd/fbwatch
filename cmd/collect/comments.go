@@ -164,6 +164,11 @@ func (s *commentServer) get(ctx context.Context, id string) (commentsResponse, e
 // loadPage 用已登入的 Chrome 開貼文頁，等本體出現後再給留言一點時間渲染。
 func (s *commentServer) loadPage(ctx context.Context, url string) (string, error) {
 	ready := func(doc string) bool {
+		// 社團貼文頁要等到那一篇本身出現，頁面上可能先載入首頁動態裡別人的貼文
+		if parse.GroupPostPermalink(url, "") != "" {
+			_, ok := parse.DetailPage(doc, "", url, "")
+			return ok
+		}
 		return strings.Contains(doc, "redacted_description") || strings.Contains(doc, `"message":{"text"`)
 	}
 	remaining := time.Until(deadlineOr(ctx, time.Now().Add(commentsDeadline))) - commentsSettle - 2*time.Second

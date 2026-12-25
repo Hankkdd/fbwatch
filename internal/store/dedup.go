@@ -36,7 +36,8 @@ type dupCandidate struct {
 //     實測有 4 組不同賣家內容相同。
 //   - 同一個通知頻道。不看目的地的話，跨社團去重會讓某個頻道整個收不到 ——
 //     分流的理由本來就是「這些要送到別的地方」。
-//   - 對方已經通知過。還沒送出去的那一則由批次內的記憶體集合處理。
+//   - 對方已經通知過。同一批裡剛送出的也算，所以呼叫端每送完一則就要立刻
+//     MarkNotified，不能等整批結束。
 func (s *Store) DuplicateOf(ctx context.Context, p Pending) (DupVerdict, string, error) {
 	if p.SellerID == "" || (p.FeedKey == "" && p.ContentKey == "") {
 		return DupSend, "", nil

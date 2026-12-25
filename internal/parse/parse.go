@@ -35,6 +35,7 @@ var (
 	reListing = regexp.MustCompile(`/commerce/listing/(\d+)`)
 	rePost    = regexp.MustCompile(`/groups/\d+/(?:posts|permalink)/(\d+)`)
 	reUser    = regexp.MustCompile(`/groups/\d+/user/(\d+)`)
+	reProfile = regexp.MustCompile(`/marketplace/profile/(\d+)`)
 	rePriceNT = regexp.MustCompile(`NT\$\s*([\d,]+)`)
 	reSpace   = regexp.MustCompile(`\s+`)
 )
@@ -185,19 +186,8 @@ func fromArticle(n *html.Node, groupID string) (Listing, bool) {
 			}
 			l.Permalink = absURL(a.href)
 		}
-		// 賣家 id 與名稱要分開判斷：同一個使用者在卡片裡有兩個連結，
-		// 大頭貼那個文字是空的、姓名那個才有字。綁在一起會鎖在空的那個上。
-		if m := reUser.FindStringSubmatch(a.href); m != nil {
-			if l.SellerID == "" {
-				l.SellerID = m[1]
-			}
-			if l.SellerName == "" {
-				if t := normalize(text(a.node)); t != "" && len([]rune(t)) <= 40 {
-					l.SellerName = t
-				}
-			}
-		}
 	}
+	l.SellerID, l.SellerName = author(n)
 
 	// NT$ 欄位只作輔助訊號 —— 徵求貼文常填 9999 這類佔位值。
 	if m := rePriceNT.FindStringSubmatch(full); m != nil {
@@ -239,6 +229,54 @@ func fromArticle(n *html.Node, groupID string) (Listing, bool) {
 	return l, l.ID != ""
 }
 
+// author 找出貼文作者的 ID 與名稱，找不到就回空字串。
+//
+// 2026-12 起商品貼文的作者連結是 /marketplace/profile/ID/?product_id=…，
+// 一般貼文仍是 /groups/G/user/ID/。留言者的連結也是後者，就放在卡片裡面，
+// 所以留言與內文（可能 tag 別人）裡的連結都不算 —— 寧可沒有賣家，也不要記錯人：
+// 記錯會讓靜音、盯人、去重全部套到留言者身上。
+func author(card *html.Node) (id, name string) {
+	links := authorAnchors(card)
+	for _, re := range [...]*regexp.Regexp{reProfile, reUser} {
+		for _, a := range links {
+			if m := re.FindStringSubmatch(a.href); m != nil {
+				return m[1], authorName(links, m[1])
+			}
+		}
+	}
+	return "", ""
+}
+
+// authorName 取這個人的連結上的名字。同一個人在卡片裡有兩個連結，
+// 大頭貼那個文字是空的、姓名那個才有字，兩個的格式也不一定相同。
+func authorName(links []anchor, id string) string {
+	for _, a := range links {
+		for _, re := range [...]*regexp.Regexp{reProfile, reUser} {
+			m := re.FindStringSubmatch(a.href)
+			if m == nil || m[1] != id {
+				continue
+			}
+			if t := normalize(text(a.node)); t != "" && len([]rune(t)) <= 40 {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+// authorAnchors 是卡片上可能屬於作者的連結：排除留言與內文。
+func authorAnchors(card *html.Node) []anchor {
+	return anchorsExcept(card, func(n *html.Node) bool {
+		if attr(n, "data-ad-rendering-role") == "story_message" {
+			return true
+		}
+		// 留言是卡片裡面的 role="article"。卡片自己、或包住整篇貼文的那層
+		// 也可能帶同樣的 role，那種裡面會有內文。
+		return n != card && attr(n, "role") == "article" &&
+			findAttr(n, "data-ad-rendering-role", "story_message") == nil
+	})
+}
+
 // absURL 去掉 query string 並補上主機名。
 //
 // href 可能是相對的（/groups/…）也可能已經是絕對的，無條件補前綴會產生
@@ -267,9 +305,17 @@ type anchor struct {
 }
 
 func anchors(n *html.Node) []anchor {
+	return anchorsExcept(n, func(*html.Node) bool { return false })
+}
+
+// anchorsExcept 蒐集子樹裡的連結，skip 成立的節點整個不進去。
+func anchorsExcept(n *html.Node, skip func(*html.Node) bool) []anchor {
 	var out []anchor
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && skip(n) {
+			return
+		}
 		if n.Type == html.ElementNode && n.Data == "a" {
 			if h := attr(n, "href"); h != "" {
 				out = append(out, anchor{href: h, node: n})

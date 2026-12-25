@@ -392,3 +392,25 @@ func TestSellerCannotBeMutedAndWatchedAtOnce(t *testing.T) {
 		t.Error("同時靜音又盯著是矛盾設定，資料庫就該擋下來；這種錯在執行期只看得到「怎麼沒跳」")
 	}
 }
+
+// 作者連結有時晚一輪才渲染。沒抓到的要補得上，已經有的不能被後來的蓋掉。
+func TestUpsertFillsMissingSellerButNeverReplacesIt(t *testing.T) {
+	st, ctx := testStore(t)
+	l := sample(fmt.Sprintf("seller-%d", time.Now().UnixNano()), 300, parse.StatusSelling)
+	for _, step := range []struct{ parsed, want string }{
+		{"", ""}, {"s1", "s1"}, {"", "s1"}, {"s2", "s1"},
+	} {
+		l.SellerID = step.parsed
+		if _, err := st.Upsert(ctx, "g", l, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := st.pool.QueryRow(ctx,
+			`SELECT COALESCE(seller_id, '') FROM listings WHERE id = $1`, l.ID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != step.want {
+			t.Errorf("這輪解析到 %q 之後 seller_id = %q，要 %q", step.parsed, got, step.want)
+		}
+	}
+}

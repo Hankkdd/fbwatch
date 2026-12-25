@@ -2,8 +2,6 @@ package parse
 
 import (
 	"encoding/json"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,9 +45,6 @@ type jsonPhoto struct {
 	} `json:"image"`
 }
 
-// 貼文頁的內文所在。整串比對，見 ListingPage 裡的說明。
-const msgNeedle = `"message":{"text":`
-
 type jsonText struct {
 	Text string `json:"text"`
 }
@@ -59,69 +54,145 @@ type jsonPrice struct {
 	Currency string `json:"currency"`
 }
 
-// ListingPage 從詳情頁的 HTML 取出結構化資料。
-//
-// 第二個回傳值表示是否認得這是一個商品頁。只有照片、沒有文字描述的貼文
-// 仍算成功 —— 它的 creation_time 一樣有價值，不該讓它反覆重試。
-//
-// postID 是這頁要看的貼文；照片只取屬於它的，見 extractPhotos。空字串就不篩。
+// ListingPage 從詳情頁的 HTML 取出結構化資料，見 DetailPage。
 func ListingPage(doc, postID string) (Detail, bool) {
-	return ListingPageInGroup(doc, postID, "")
+	return DetailPage(doc, postID, "", "")
 }
 
-// ListingPageInGroup restricts cross-posted listings to the monitored group.
-func ListingPageInGroup(doc, postID, groupID string) (Detail, bool) {
-	var d Detail
-	if root, err := html.Parse(strings.NewReader(doc)); err == nil {
-		d.Permalink = choosePermalink(embeddedPermalinks(root)[postID], groupID)
+// DetailPage 從詳情頁取出「這一篇」的資料。
+//
+// 第二個回傳值表示目標的內容是否已經在頁面上，同時用來判斷載入好了沒。
+// 只有照片、沒有文字描述的貼文仍算成功 —— 它的 creation_time 一樣有價值，
+// 不該讓它反覆重試。目標沒出現則一律失敗：貼文頁會夾帶首頁動態裡別人的貼文，
+// 2026-12-25 查到以前取全頁第一個欄位，把別人的內文、時間、地點存到這篇名下。
+//
+// id 是資料庫的主鍵，可能是商品 ID 也可能是貼文 ID；permalink 是實際開的網址。
+// 網址是社團貼文時，以網址裡的貼文 ID 為準，只認那篇。groupID 用來濾掉跨社團轉貼的那幾份。
+// id 空白（不知道要找誰），或頁面完全沒有身分資訊而網址又不是貼文時，才不篩選。
+func DetailPage(doc, id, permalink, groupID string) (Detail, bool) {
+	postID := postIDOf(permalink)
+	if postID != "" && !strings.Contains(doc, `"post_id":"`+postID+`"`) {
+		return Detail{Price: -1}, false // 等待載入時每秒會問一次，先擋掉不必解析的
 	}
+
+	own := scanOwnership(doc)
+	if postID == "" && id != "" && own.hasPost(id) {
+		postID = id
+	}
+	if postID != "" {
+		mine := func(pos int) bool { return own.post(pos) == postID }
+		d := extractDetail(doc, mine, mine)
+		d.Permalink = GroupPostPermalink(permalink, groupID)
+		if d.Permalink == "" {
+			d.Permalink = resolvePermalink(doc, id, groupID)
+		}
+		return d, d.hasContent()
+	}
+
+	link := resolvePermalink(doc, id, groupID)
+	if id == "" || len(own) == 0 {
+		all := func(int) bool { return true }
+		d := extractDetail(doc, all, all)
+		d.Permalink = link
+		return d, d.hasContent()
+	}
+
+	// 商品頁。欄位要嘛在這個商品（或它所屬的那篇貼文）底下，要嘛頁面沒標明屬於誰；
+	// 標明是別的商品、別篇貼文的一律不收。
+	storyID := postIDOf(link)
+	ours := func(pos int) bool {
+		return own.item(pos) == id || (storyID != "" && own.post(pos) == storyID)
+	}
+	d := extractDetail(doc, ours, ours)
+	d.Permalink = link
+	confirmed := d.hasContent()
+	if confirmed && len(decodeAll[jsonText](doc, `"redacted_description":`, ours)) > 0 {
+		return d, true
+	}
+
+	// 歸屬不明的只拿來補空缺，而且要有商品專用的描述欄位才算數：
+	// 光有一個時間、一段 message，可能是任何東西的。
+	d.fillFrom(extractDetail(doc, func(pos int) bool {
+		return ours(pos) || (own.item(pos) == "" && own.post(pos) == "")
+	}, ours))
+	return d, confirmed || d.Description != ""
+}
+
+func (d *Detail) fillFrom(o Detail) {
+	if d.Description == "" {
+		d.Description = o.Description
+	}
+	if d.CreatedAt.IsZero() {
+		d.CreatedAt = o.CreatedAt
+	}
+	if d.Location == "" {
+		d.Location = o.Location
+	}
+	if d.Price < 0 {
+		d.Price, d.Currency = o.Price, o.Currency
+	}
+	if len(d.Photos) == 0 {
+		d.Photos = o.Photos
+	}
+}
+
+func (d Detail) hasContent() bool { return d.Description != "" || !d.CreatedAt.IsZero() }
+
+// postIDOf 取出社團貼文網址裡的貼文 ID，不是社團貼文就回空字串。
+func postIDOf(link string) string {
+	m := reGroupPostPath.FindStringSubmatch(strings.TrimPrefix(GroupPostPermalink(link, ""), "https://www.facebook.com"))
+	if m == nil {
+		return ""
+	}
+	return m[2]
+}
+
+func resolvePermalink(doc, id, groupID string) string {
+	root, err := html.Parse(strings.NewReader(doc))
+	if err != nil {
+		return ""
+	}
+	return choosePermalink(embeddedPermalinks(root)[id], groupID)
+}
+
+// extractDetail 只看 mine 認可的位置，取出內文、時間、地點、價格與照片。
+// message 這個欄位名太普通，另外用 mineMessage 決定要不要收。
+func extractDetail(doc string, mine, mineMessage func(pos int) bool) Detail {
+	d := Detail{Price: -1}
 
 	// 商品頁用 redacted_description；一般貼文頁沒有這個欄位，內文在 message.text。
-	var desc jsonText
-	if decodeFieldAfter(doc, "redacted_description", &desc) {
-		d.Description = strings.TrimSpace(desc.Text)
-	}
-	if d.Description == "" {
-		// 必須比對 `"message":{"text":` 整串。單看 `"message":` 在貼文頁
-		// 會命中一堆別的東西（多半是 null），結果解出空字串。
-		if i := strings.Index(doc, msgNeedle); i >= 0 {
-			var msg jsonText
-			if err := json.NewDecoder(
-				strings.NewReader(doc[i+len(`"message":`):]),
-			).Decode(&msg); err == nil {
-				d.Description = strings.TrimSpace(msg.Text)
-			}
+	// 貼文頁裡 message 會出現很多次，有的是 null、有的是別種物件，要取第一個有字的。
+	texts := append(decodeAll[jsonText](doc, `"redacted_description":`, mine),
+		decodeAll[jsonText](doc, `"message":`, mineMessage)...)
+	for _, v := range texts {
+		if d.Description = strings.TrimSpace(v.Text); d.Description != "" {
+			break
 		}
 	}
-
-	var ct int64
-	if decodeFieldAfter(doc, "creation_time", &ct) && ct > 0 {
-		d.CreatedAt = time.Unix(ct, 0)
-	}
-
-	var loc jsonText
-	if decodeFieldAfter(doc, "location_text", &loc) {
-		d.Location = strings.TrimSpace(loc.Text)
-	}
-
-	var price jsonPrice
-	d.Price = -1
-	if decodeFieldAfter(doc, "listing_price", &price) {
-		if v, err := strconv.Atoi(price.Amount); err == nil {
-			d.Price = v
+	for _, v := range decodeAll[int64](doc, `"creation_time":`, mine) {
+		if v > 0 {
+			d.CreatedAt = time.Unix(v, 0)
+			break
 		}
-		d.Currency = price.Currency
+	}
+	for _, v := range decodeAll[jsonText](doc, `"location_text":`, mine) {
+		if d.Location = strings.TrimSpace(v.Text); d.Location != "" {
+			break
+		}
+	}
+	for _, v := range decodeAll[jsonPrice](doc, `"listing_price":`, mine) {
+		if v == (jsonPrice{}) {
+			continue
+		}
+		if n, err := strconv.Atoi(v.Amount); err == nil {
+			d.Price = n
+		}
+		d.Currency = v.Currency
+		break
 	}
 
-	photoPostID := postID
-	if link := d.Permalink; link != "" {
-		// The database identity remains the commerce ID. Photo ownership in
-		// embedded Stories uses the different post ID.
-		m := reGroupPostPath.FindStringSubmatch(strings.TrimPrefix(link, "https://www.facebook.com"))
-		photoPostID = m[2]
-	}
-	d.Photos = extractPhotos(doc, photoPostID)
-	return d, d.Description != "" || !d.CreatedAt.IsZero()
+	d.Photos = extractPhotos(doc, mine)
+	return d
 }
 
 // minPhotoEdge 濾掉大頭貼、圖示這類小圖。
@@ -135,18 +206,11 @@ const minPhotoEdge = 200
 // 只從這幾個已知欄位取，不是掃整份文件找 scontent 網址 ——
 // 那會連大頭貼、表情符號、介面圖示一起抓進來。
 //
-// 貼文頁除了目標貼文，後面還會附上另一篇完整的貼文：同一個賣家跨社團轉貼的那篇，
-// 或同社團裡別人的貼文。每篇在 JSON 裡都以 "post_id":"…" 開頭、照片欄位跟在後面，
-// 所以一個照片欄位屬於它前面最近的那個 post_id。以前掃整頁，2026-11-24 到 12-01
-// 約八成五的貼文混進了別篇的照片，有幾張被塞進二十則貼文。
-// 頁面裡找不到目標的 post_id（例如商品頁）時沒辦法歸屬，就照舊全收。
-func extractPhotos(doc, postID string) []Photo {
+// 只收 mine 認可的位置。以前掃整頁，2026-11-24 到 12-01 約八成五的貼文
+// 混進了別篇的照片，有幾張被塞進二十則貼文。
+func extractPhotos(doc string, mine func(pos int) bool) []Photo {
 	var out []Photo
 	seen := map[string]bool{}
-
-	owner := postOwners(doc)
-	scoped := postID != "" && strings.Contains(doc, `"post_id":"`+postID+`"`)
-	mine := func(pos int) bool { return !scoped || owner(pos) == postID }
 
 	add := func(p Photo) {
 		if p.URL == "" || p.Width < minPhotoEdge || p.Height < minPhotoEdge {
@@ -165,54 +229,31 @@ func extractPhotos(doc, postID string) []Photo {
 		out = append(out, p)
 	}
 
-	for _, at := range decodeAllAt[[]jsonPhoto](doc, `"listing_photos":`) {
-		if !mine(at.pos) {
-			continue
-		}
-		for _, p := range at.v {
+	// 只取第一份，後面的是同一批的重複渲染
+	if lists := decodeAll[[]jsonPhoto](doc, `"listing_photos":`, mine); len(lists) > 0 {
+		for _, p := range lists[0] {
 			add(Photo{ID: p.ID, URL: p.Image.URI,
 				Width: p.Image.Width, Height: p.Image.Height,
 				Caption: strings.TrimSpace(p.Caption)})
 		}
-		break // 商品頁的 listing_photos 只取第一份，後面的是同一批的重複渲染
 	}
 
 	// 多圖貼文的其餘照片在 all_subattachments.nodes[].media.image。
 	// 貼文頁的初始 HTML 只渲染封面，但這個欄位帶了一整批 ——
 	// 實測一則 42 張圖的貼文，photo_image 只有 1 張，這裡有其餘的。
 	// 先取這裡，讓順序以附件順序為準。
-	for _, at := range decodeAllAt[jsonSubattachments](doc, `"all_subattachments":`) {
-		if !mine(at.pos) {
-			continue
-		}
-		for _, n := range at.v.Nodes {
+	for _, v := range decodeAll[jsonSubattachments](doc, `"all_subattachments":`, mine) {
+		for _, n := range v.Nodes {
 			add(Photo{URL: n.Media.Image.URI,
 				Width: n.Media.Image.Width, Height: n.Media.Image.Height})
 		}
 	}
 
-	for _, at := range decodeAllAt[jsonImage](doc, `"photo_image":`) {
-		if mine(at.pos) {
-			add(Photo{URL: at.v.URI, Width: at.v.Width, Height: at.v.Height})
-		}
+	for _, v := range decodeAll[jsonImage](doc, `"photo_image":`, mine) {
+		add(Photo{URL: v.URI, Width: v.Width, Height: v.Height})
 	}
 
 	return out
-}
-
-var rePostID = regexp.MustCompile(`"post_id":"(\d+)"`)
-
-// postOwners 回傳一個函式：給文件裡的位置，回答它前面最近的 post_id 是哪篇。
-func postOwners(doc string) func(pos int) string {
-	locs := rePostID.FindAllStringSubmatchIndex(doc, -1)
-	return func(pos int) string {
-		i := sort.Search(len(locs), func(i int) bool { return locs[i][0] >= pos })
-		if i == 0 {
-			return ""
-		}
-		l := locs[i-1]
-		return doc[l[2]:l[3]]
-	}
 }
 
 type jsonImage struct {
@@ -230,15 +271,13 @@ type jsonSubattachments struct {
 	} `json:"nodes"`
 }
 
-type decodedAt[T any] struct {
-	pos int // needle 在文件裡的位置
-	v   T
-}
-
-// decodeAllAt 找出所有 needle 之後的 JSON 值並解碼，連同位置一起回傳。
-// 同一份文件裡這些欄位會出現多次（不同渲染脈絡、不同貼文），全部都要看。
-func decodeAllAt[T any](doc, needle string) []decodedAt[T] {
-	var out []decodedAt[T]
+// decodeAll 找出所有 needle 之後的 JSON 值並解碼，
+// 只看 mine 認可的位置。同一份文件裡這些欄位會出現多次（不同渲染脈絡、不同貼文）。
+//
+// 不用正則抓字串內容：JSON 裡的中文是 \uXXXX 跳脫、引號是 \"，
+// 正則要正確處理這些跳脫很容易出錯，交給 decoder 才可靠。
+func decodeAll[T any](doc, needle string, mine func(pos int) bool) []T {
+	var out []T
 	for i := 0; ; {
 		j := strings.Index(doc[i:], needle)
 		if j < 0 {
@@ -246,23 +285,12 @@ func decodeAllAt[T any](doc, needle string) []decodedAt[T] {
 		}
 		pos := i + j
 		i = pos + len(needle)
+		if !mine(pos) {
+			continue
+		}
 		var v T
 		if err := json.NewDecoder(strings.NewReader(doc[i:])).Decode(&v); err == nil {
-			out = append(out, decodedAt[T]{pos, v})
+			out = append(out, v)
 		}
 	}
-}
-
-// decodeFieldAfter 找到 `"key":` 之後用 json.Decoder 解析接下來那個值。
-//
-// 不用正則抓字串內容：JSON 裡的中文是 \uXXXX 跳脫、引號是 \"，
-// 正則要正確處理這些跳脫很容易出錯，交給 decoder 才可靠。
-func decodeFieldAfter(s, key string, v any) bool {
-	needle := `"` + key + `":`
-	i := strings.Index(s, needle)
-	if i < 0 {
-		return false
-	}
-	dec := json.NewDecoder(strings.NewReader(s[i+len(needle):]))
-	return dec.Decode(v) == nil
 }

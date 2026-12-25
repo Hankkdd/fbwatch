@@ -308,13 +308,6 @@ func fetchBodies(ctx context.Context, st *store.Store, sess *browser.Session, bs
 		return err
 	}
 
-	// 商品頁的內文在 redacted_description，一般貼文頁在 message.text。
-	// 兩種頁型都要能過，否則貼文類的永遠等到逾時。
-	ready := func(doc string) bool {
-		return strings.Contains(doc, "redacted_description") ||
-			strings.Contains(doc, `"message":{"text"`)
-	}
-
 	for _, p := range pending {
 		// 逐則報到：這是單步最久的環節，整批算一次會讓看門狗的上限形同虛設
 		wd.beat("補抓內文 " + p.ID)
@@ -332,6 +325,13 @@ func fetchBodies(ctx context.Context, st *store.Store, sess *browser.Session, bs
 			return err
 		}
 
+		// 要等的是「這一篇」出現，不是任何一篇：貼文頁會夾帶首頁動態裡別人的貼文，
+		// 而且可能先載入。等不到就算這次失敗，照重試上限再試。
+		ready := func(doc string) bool {
+			_, ok := parse.DetailPage(doc, p.ID, p.Permalink, p.GroupID)
+			return ok
+		}
+
 		// 60 秒而非 30：換帳號後 profile 的 HTTP 快取是空的，
 		// 所有資源都要重新下載，實測 30 秒不夠。快取暖起來後會快很多。
 		browserMu.Lock()
@@ -346,7 +346,7 @@ func fetchBodies(ctx context.Context, st *store.Store, sess *browser.Session, bs
 			continue
 		}
 		dumpDetail(detailDumpDir, p.ID, doc)
-		detail, ok := parse.ListingPageInGroup(doc, p.ID, p.GroupID)
+		detail, ok := parse.DetailPage(doc, p.ID, p.Permalink, p.GroupID)
 		if !ok {
 			log.Printf("補抓 %s：頁面沒有商品資料，略過", p.ID)
 			continue
@@ -489,6 +489,9 @@ func allow(f keyword.Filter, text string, bodyFinal, watched bool) (send, decide
 	return false, bodyFinal
 }
 
+// sendGap 是兩次送出之間的間隔，Discord webhook 有速率限制。
+const sendGap = time.Second
+
 // sendPending 送出尚未通知的 listing：完整內文加連結，內容一字不改。
 //
 // 超過 Discord 單則上限的目錄型貼文會切成多則，不截斷 ——
@@ -516,13 +519,9 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 		return err
 	}
 
-	// 批次內的記憶體集合。跨社團重複的中位數間隔只有 11 秒，兩則幾乎都落在
-	// 同一批裡，那時候前一則的 notified_at 還沒寫進資料庫 —— 只靠查詢會兩則都送。
-	// 鍵要帶上頻道：不同頻道的同樣內容是兩回事。
-	seen := map[string]string{}
-
-	var sent, filtered []string
-	var deduped int
+	var filtered []string
+	var sent, deduped int
+	var markErr error
 	for _, p := range pending {
 		// Commerce links can route phones to an unavailable Marketplace page.
 		// Give the existing detail fetch a chance to resolve the real post URL.
@@ -564,16 +563,7 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 		}
 
 		// 同內容去重。擋掉的是「同賣家、同內容、同頻道、已經送過」的重複。
-		if p.ContentKey != "" && p.SellerID != "" {
-			if of, ok := seen[p.WebhookEnv+"\x00"+p.ContentKey]; ok {
-				log.Printf("[%s] 與 %s 同內容，略過", p.GroupID, of)
-				if e := st.MarkDuplicate(ctx, p.ID, of); e != nil {
-					log.Printf("標記重複失敗 %s: %v", p.ID, e)
-				}
-				deduped++
-				continue
-			}
-		}
+		// 同一批裡前面剛送出的也查得到，因為每則一送完就寫 notified_at。
 		switch v, of, e := st.DuplicateOf(ctx, p); {
 		case e != nil:
 			log.Printf("去重查詢失敗 %s: %v", p.ID, e)
@@ -599,6 +589,9 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 
 		failed := false
 		for i, part := range notify.Split(msg, notify.MaxMessage) {
+			if i > 0 {
+				time.Sleep(sendGap)
+			}
 			mention := ""
 			if i == 0 {
 				mention = summon // mention 在第一行，只有第一則需要放行
@@ -617,25 +610,26 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 				failed = true
 				break
 			}
-			time.Sleep(time.Second) // Discord webhook 有速率限制
 		}
 		if failed {
 			break
 		}
-		sent = append(sent, p.ID)
-		if p.ContentKey != "" && p.SellerID != "" {
-			seen[p.WebhookEnv+"\x00"+p.ContentKey] = p.ID
+		sent++
+		// 一送完就標，不能等整批結束。跨社團重複的中位數間隔只有 11 秒，兩則幾乎
+		// 都落在同一批，而第二則常常還沒補到內文、沒有 content_key 可比 ——
+		// 要讓 DuplicateOf 查得到第一則，才會先扣住第二則等內文。
+		// 2026-12-05 前漏掉的 38 則重複裡有 36 則就是因為整批才標一次。
+		//
+		// 標不進去就整批停手：後面的查不到這一則，會把重複的也送出去。
+		if err := st.MarkNotified(ctx, []string{p.ID}, time.Now()); err != nil {
+			markErr = fmt.Errorf("%s 已送出但標記失敗: %w", p.ID, err)
+			break
 		}
+		time.Sleep(sendGap)
 	}
 
-	// 送出的與濾掉的都要標掉。濾掉的不標的話會一直留在佇列裡重判，
-	// 佔滿 20 則的額度，最後連該通知的也擠不進來。
-	done := append(sent, filtered...)
-	if len(done) == 0 {
-		return nil
-	}
-	if len(sent) > 0 {
-		log.Printf("已通知 %d 則", len(sent))
+	if sent > 0 {
+		log.Printf("已通知 %d 則", sent)
 	}
 	if len(filtered) > 0 {
 		log.Printf("不符主題略過 %d 則", len(filtered))
@@ -643,7 +637,9 @@ func sendPending(ctx context.Context, st *store.Store, r *notify.Router) error {
 	if deduped > 0 {
 		log.Printf("同內容略過 %d 則", deduped)
 	}
-	return st.MarkNotified(ctx, done, time.Now())
+	// 濾掉的也要標掉，不然會一直留在佇列裡重判，佔滿 20 則的額度，
+	// 最後連該通知的也擠不進來。
+	return errors.Join(markErr, st.MarkNotified(ctx, filtered, time.Now()))
 }
 
 // itemStore 是 storeItems 需要的那一小塊 Store，拆出來才測得動。

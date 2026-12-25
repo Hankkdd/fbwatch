@@ -154,17 +154,18 @@ func TestExtractPhotosOnlyFromTargetPost(t *testing.T) {
 			t.Errorf("混進了別篇的照片：%s", p.URL)
 		}
 	}
-	// 頁面裡找不到目標 post_id 時沒辦法歸屬，照舊全收
-	if d, _ := ListingPage(twoPostsFixture, "999"); len(d.Photos) != 4 {
-		t.Errorf("找不到目標時應全收 4 張，實得 %d", len(d.Photos))
+	// 頁面裡標明的都是別篇，找不到目標就什麼都不收
+	if d, ok := ListingPage(twoPostsFixture, "999"); ok || len(d.Photos) != 0 {
+		t.Errorf("找不到目標時不該收別篇的照片，實得 ok=%v %d 張", ok, len(d.Photos))
 	}
 }
 
-const twoPostsFixture = `<script type="application/json" data-sjs>{"message":{"text":"target"},"creation_time":1789900000,` +
+const twoPostsFixture = `<script type="application/json" data-sjs>[` +
+	`{"message":{"text":"target"},"creation_time":1789900000,` +
 	`"post_id":"111","all_subattachments":{"count":2,"nodes":[` +
 	`{"media":{"image":{"uri":"https://scontent.example/v/mine-1.jpg?a=1","width":960,"height":720}}},` +
 	`{"media":{"image":{"uri":"https://scontent.example/v/mine-2.jpg?a=1","width":960,"height":720}}}]},` +
-	`"photo_image":{"uri":"https://scontent.example/v/mine-1.jpg?a=2","width":960,"height":720},` +
-	`"post_id":"222","all_subattachments":{"count":1,"nodes":[` +
+	`"photo_image":{"uri":"https://scontent.example/v/mine-1.jpg?a=2","width":960,"height":720}},` +
+	`{"post_id":"222","all_subattachments":{"count":1,"nodes":[` +
 	`{"media":{"image":{"uri":"https://scontent.example/v/other-1.jpg?a=1","width":960,"height":720}}}]},` +
-	`"photo_image":{"uri":"https://scontent.example/v/other-2.jpg?a=1","width":960,"height":720}}</script>`
+	`"photo_image":{"uri":"https://scontent.example/v/other-2.jpg?a=1","width":960,"height":720}}]</script>`

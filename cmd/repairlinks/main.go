@@ -87,7 +87,8 @@ func main() {
 			time.Sleep(*interval)
 		}
 		page, doc, err := sess.LoadPage(i.link, 60*time.Second, func(doc string) bool {
-			return strings.Contains(doc, "redacted_description") || strings.Contains(doc, `"message":{"text"`)
+			_, ok := parse.DetailPage(doc, i.id, i.link, i.group)
+			return ok
 		})
 		browser.ClosePage(page)
 		if err != nil {
@@ -98,7 +99,7 @@ func main() {
 			failed++
 			continue
 		}
-		d, ok := parse.ListingPageInGroup(doc, i.id, i.group)
+		d, ok := parse.DetailPage(doc, i.id, i.link, i.group)
 		link := parse.GroupPostPermalink(d.Permalink, i.group)
 		if !ok || link == "" {
 			log.Printf("unresolved %s", i.id)
