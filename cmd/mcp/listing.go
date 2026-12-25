@@ -24,6 +24,7 @@ type tools struct {
 	fxc    *fxCache
 	hub    *hubClient
 	cmts   *commentsClient
+	links  *linkResolver
 }
 
 type listingIn struct {
@@ -31,8 +32,9 @@ type listingIn struct {
 	MaxImages int    `json:"max_images,omitempty" jsonschema:"最多附幾張照片，預設 4，上限 8"`
 }
 
-// 涵蓋通知裡會出現的三種網址，加上直接給數字 ID。
-var reFBRef = regexp.MustCompile(`(?:/posts/|/permalink/|/commerce/listing/|story_fbid=|^)(\d{8,25})(?:\D|$)`)
+// 涵蓋通知裡會出現的三種網址、手機版與影片／照片網址，加上直接給數字 ID。
+// 分享短網址沒有 ID，由 linkResolver 先展開。
+var reFBRef = regexp.MustCompile(`(?:/posts/|/permalink/|/commerce/listing/|/videos/|/reel/|story_fbid=|[?&]fbid=|multi_permalinks=|^)(\d{8,25})(?:\D|$)`)
 
 // parseFBRef 從連結或文字裡取出貼文 ID。
 func parseFBRef(ref string) (string, bool) {
@@ -50,13 +52,17 @@ type listingRow struct {
 }
 
 func (t *tools) listing(ctx context.Context, _ *mcp.CallToolRequest, in listingIn) (*mcp.CallToolResult, any, error) {
-	id, ok := parseFBRef(in.Ref)
-	if !ok {
-		return textResult("看不懂這個參照，請給 FB 貼文連結或貼文 ID。"), nil, nil
+	id, link, err := t.links.resolve(ctx, in.Ref)
+	if errors.Is(err, errOpaqueID) {
+		// 混淆 ID 對不到本地資料，但開頁面看得到
+		return t.fetchLive(ctx, link, in.MaxImages), nil, nil
+	}
+	if err != nil {
+		return textResult(refProblem(link, err)), nil, nil
 	}
 
 	var r listingRow
-	err := t.db.QueryRow(ctx, `
+	err = t.db.QueryRow(ctx, `
 		SELECT l.id, l.permalink, COALESCE(l.title,''), COALESCE(l.body, l.body_feed, ''),
 		       COALESCE(l.status,''), COALESCE(l.location,''),
 		       COALESCE(NULLIF(s.label,''), s.name, ''), COALESCE(g.name, ''),
@@ -69,7 +75,7 @@ func (t *tools) listing(ctx context.Context, _ *mcp.CallToolRequest, in listingI
 		LIMIT 1`, id).Scan(&r.ID, &r.Permalink, &r.Title, &r.Body, &r.Status, &r.Location,
 		&r.Seller, &r.Group, &r.NTTag, &r.PostedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return textResult(fmt.Sprintf("fbwatch 沒有收錄貼文 %s。可能不是監控中的社團，或是太久以前的貼文。", id)), nil, nil
+		return t.fetchLive(ctx, link, in.MaxImages), nil, nil
 	}
 	if err != nil {
 		return nil, nil, err
