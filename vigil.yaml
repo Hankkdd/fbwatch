@@ -17,16 +17,18 @@ checks:
     why: 同一篇貼到多個社團，七天內只該通知一次
     postgres: fbwatch
     notify: false
+    # A held-back repeat gets notified_at too, so skip rows with duplicate_of: nobody was told.
     query: |
       SELECT l.notified_at AS at, NOT EXISTS (
         SELECT 1 FROM listings o
         WHERE o.id <> l.id
+          AND o.duplicate_of IS NULL
           AND l.content_key <> '' AND o.content_key = l.content_key
           AND o.notified_at < l.notified_at
           AND o.notified_at > l.notified_at - interval '7 days'
       ) AS ok
       FROM listings l
-      WHERE l.notified_at IS NOT NULL
+      WHERE l.notified_at IS NOT NULL AND l.duplicate_of IS NULL
       ORDER BY l.notified_at DESC
       LIMIT 30
     ratio: {last: 30, bad_percent: 25, recover_percent: 15, within: 7d}
