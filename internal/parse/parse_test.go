@@ -177,3 +177,52 @@ func TestPermalinkHandlesAbsoluteAndRelativeHref(t *testing.T) {
 		}
 	}
 }
+
+// 2026-12 的商品卡片：作者連結是 marketplace/profile，留言在卡片裡面，連結仍是舊格式。ID 與名字都是編的。
+func cardWithComment(authorLinks string) string {
+	comment := `<div role="article" aria-label="留言者的留言1小時前">
+	  <a href="/groups/1/user/222/?__cft__=x">留言者</a></div>`
+	return `<div data-virtualized="false">` + authorLinks + `
+	  <div data-ad-rendering-role="story_message"><div dir="auto">出售 <a href="/groups/1/user/333/">被標記的人</a></div></div>
+	  <a href="/commerce/listing/777/?ref=x">查看商品</a>` + comment + `</div>`
+}
+
+func TestSellerFromMarketplaceProfileLink(t *testing.T) {
+	for name, links := range map[string]string{
+		"新格式": `<a href="/marketplace/profile/111/?product_id=777&amp;__cft__=x"></a>
+		         <a href="/marketplace/profile/111/?product_id=777&amp;__cft__=x">作者</a>`,
+		"新格式，姓名連結仍是舊的": `<a href="/marketplace/profile/111/?product_id=777"></a>
+		         <a href="/groups/1/user/111/">作者</a>`,
+		"舊格式": `<a href="/groups/1/user/111/"></a><a href="/groups/1/user/111/">作者</a>`,
+		"新格式優先": `<a href="/groups/1/user/444/">管理員</a>
+		         <a href="/marketplace/profile/111/?product_id=777">作者</a>`,
+	} {
+		got := parseHTML(t, cardWithComment(links))
+		if len(got) != 1 || got[0].SellerID != "111" || got[0].SellerName != "作者" {
+			t.Errorf("%s：%+v", name, got)
+		}
+	}
+}
+
+// 找不到作者就留空，不能拿留言者或內文 tag 的人頂替；名字也一樣。
+func TestSellerNeverTakenFromCommentsOrBody(t *testing.T) {
+	if got := parseHTML(t, cardWithComment("")); len(got) != 1 || got[0].SellerID != "" || got[0].SellerName != "" {
+		t.Errorf("沒有作者連結卻有賣家：%+v", got)
+	}
+	noName := cardWithComment(`<a href="/marketplace/profile/111/?product_id=777"></a>`)
+	if got := parseHTML(t, noName); len(got) != 1 || got[0].SellerID != "111" || got[0].SellerName != "" {
+		t.Errorf("名字取自別人：%+v", got)
+	}
+}
+
+// 卡片自己、或包住整篇的那層也可能是 role="article"，那不是留言。
+func TestSellerWhenCardItselfIsAnArticle(t *testing.T) {
+	card := cardWithComment(`<a href="/groups/1/user/111/">作者</a>`)
+	root := strings.Replace(card, `<div data-virtualized="false">`, `<div data-virtualized="false" role="article">`, 1)
+	wrapped := `<div data-virtualized="false"><div role="article">` + card + `</div></div>`
+	for _, frag := range []string{root, wrapped} {
+		if got := parseHTML(t, frag); len(got) != 1 || got[0].SellerID != "111" || got[0].SellerName != "作者" {
+			t.Errorf("%+v", got)
+		}
+	}
+}

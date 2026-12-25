@@ -17,7 +17,7 @@ import (
 
 // ParserVersion 在解析邏輯有語意變動時遞增，
 // 讓之後能只對舊版本的列重跑解析，不必全量重算。
-const ParserVersion = 2
+const ParserVersion = 3
 
 // embed 不能引用上層目錄，所以 migrations 放在套件底下。
 //
@@ -40,8 +40,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
-// migrateLockKey 是 Migrate 用的 advisory lock 編號，任意但必須固定。
-const migrateLockKey = 7_211_000_001
+// MigrateLockKey 是 Migrate 用的 advisory lock 編號，任意但必須固定。
+const MigrateLockKey = 7_211_000_001
 
 // Migrate 依序執行所有 migration。
 //
@@ -59,12 +59,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return err
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrateLockKey); err != nil {
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", MigrateLockKey); err != nil {
 		return fmt.Errorf("取得 migration 鎖: %w", err)
 	}
 	// 一定要明確釋放：連線歸還 pool 時 session 還活著，鎖不會自己消失。
 	defer func() {
-		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrateLockKey)
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", MigrateLockKey)
 	}()
 	for _, e := range entries {
 		b, err := migrations.ReadFile("migrations/" + e.Name())
@@ -111,6 +111,8 @@ func (s *Store) Upsert(ctx context.Context, groupID string, l parse.Listing, now
 		ON CONFLICT (id) DO UPDATE SET
 			last_seen = EXCLUDED.last_seen,
 			parser_version = EXCLUDED.parser_version,
+			-- 作者連結有時晚一輪才渲染，之前沒抓到就補上；已經有的不動。
+			seller_id = COALESCE(NULLIF(listings.seller_id, ''), EXCLUDED.seller_id),
 			-- A later feed may expose the post URL. Never regress a resolved
 			-- post back to its commerce attachment URL on the next poll.
 			permalink = CASE WHEN EXCLUDED.permalink LIKE 'https://www.facebook.com/groups/%'

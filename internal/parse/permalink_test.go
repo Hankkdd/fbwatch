@@ -70,11 +70,11 @@ func TestDetailUsesOnlyTargetListingShareURI(t *testing.T) {
 	 {"__typename":"GroupCommerceProductItem","id":"777","creation_time":1796971547,
 	  "redacted_description":{"text":""},"share_uri":"https://www.facebook.com/groups/123/posts/456/"}
 	]}</script>`
-	d, ok := ListingPageInGroup(doc, "777", "123")
+	d, ok := DetailPage(doc, "777", "", "123")
 	if !ok || d.Permalink != "https://www.facebook.com/groups/123/posts/456/" {
 		t.Fatalf("wrong listing selected: %+v, %v", d, ok)
 	}
-	if d, _ := ListingPageInGroup(doc, "777", "321"); d.Permalink != "" {
+	if d, _ := DetailPage(doc, "777", "", "321"); d.Permalink != "" {
 		t.Fatalf("wrong group accepted: %s", d.Permalink)
 	}
 }
@@ -91,7 +91,7 @@ func TestUnrelatedStoryDoesNotInheritParentURL(t *testing.T) {
 func TestDetailCanUseTargetListingsOwnStory(t *testing.T) {
 	doc := `<script type="application/json">{"__typename":"GroupCommerceProductItem","id":"777",
 	 "creation_time":1796971547,"story":{"post_id":"456","url":"https://www.facebook.com/groups/123/permalink/456/"}}</script>`
-	d, ok := ListingPageInGroup(doc, "777", "123")
+	d, ok := DetailPage(doc, "777", "", "123")
 	if !ok || d.Permalink != "https://www.facebook.com/groups/123/posts/456/" {
 		t.Fatalf("target story not resolved: %+v", d)
 	}
@@ -109,7 +109,7 @@ func TestResolvedCommercePhotosUseTheActualPostID(t *testing.T) {
 	 "creation_time":1796971547,"share_uri":"https://www.facebook.com/groups/123/posts/456/"}
 	 {"post_id":"456","photo_image":{"uri":"https://scontent.test/mine.jpg","width":800,"height":800}}
 	 {"post_id":"999","photo_image":{"uri":"https://scontent.test/other.jpg","width":800,"height":800}}</script>`
-	d, ok := ListingPageInGroup(doc, "777", "123")
+	d, ok := DetailPage(doc, "777", "", "123")
 	if !ok || len(d.Photos) != 1 || !strings.Contains(d.Photos[0].URL, "mine.jpg") {
 		t.Fatalf("wrong post photo ownership: %+v", d.Photos)
 	}

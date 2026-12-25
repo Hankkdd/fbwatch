@@ -290,7 +290,7 @@ fixtures would be picked up as new posts and pushed to Discord:
 docker compose exec postgres psql -U fbwatch -d postgres \
   -c 'CREATE DATABASE fbwatch_test OWNER fbwatch;'
 FBWATCH_TEST_DSN='postgres://fbwatch:<pw>@localhost:55432/fbwatch_test?sslmode=disable' \
-  go test ./internal/store/
+  go test ./...
 ```
 
 Without `FBWATCH_TEST_DSN` those tests **skip silently** and the run still
