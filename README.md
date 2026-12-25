@@ -198,6 +198,13 @@ this tool.
 
 Off by default. Set `COMPOSE_PROFILES=mcp` plus the two secrets in `.env`.
 
+## Data checks
+
+`vigil.yaml` holds read-only queries that tell whether the collected data still makes sense,
+such as whether posts still have a seller. A Facebook page change breaks parsing without an
+error, so container health does not show it. The file is for a separate monitor (vigil);
+fbwatch itself does not read it.
+
 ## Backups
 
 The `backup` service dumps the database every day at 04:00 into `./backups/` and

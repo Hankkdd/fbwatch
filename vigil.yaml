@@ -1,0 +1,32 @@
+# Checks that the collected data still makes sense. A page change on Facebook breaks parsing
+# without any error, so a healthy container says nothing about it.
+# vigil runs these read-only every hour. notify: false only records the numbers.
+checks:
+  - name: 抓得到賣家
+    why: 認不出賣家就無法去重，同一篇會重複通知
+    postgres: fbwatch
+    notify: false
+    query: |
+      SELECT first_seen AS at, coalesce(seller_id, '') <> '' AS ok
+      FROM listings
+      ORDER BY first_seen DESC
+      LIMIT 20
+    ratio: {last: 20, bad_percent: 20, recover_percent: 10, within: 7d}
+
+  - name: 漏擋的重複
+    why: 同一篇貼到多個社團，七天內只該通知一次
+    postgres: fbwatch
+    notify: false
+    query: |
+      SELECT l.notified_at AS at, NOT EXISTS (
+        SELECT 1 FROM listings o
+        WHERE o.id <> l.id
+          AND l.content_key <> '' AND o.content_key = l.content_key
+          AND o.notified_at < l.notified_at
+          AND o.notified_at > l.notified_at - interval '7 days'
+      ) AS ok
+      FROM listings l
+      WHERE l.notified_at IS NOT NULL
+      ORDER BY l.notified_at DESC
+      LIMIT 30
+    ratio: {last: 30, bad_percent: 25, recover_percent: 15, within: 7d}
