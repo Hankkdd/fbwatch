@@ -11,7 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"fbwatch/internal/myship"
+	"fbwatch/internal/sources/myship"
 )
 
 type shopIn struct {

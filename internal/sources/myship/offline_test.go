@@ -1,4 +1,4 @@
-package shopwatch
+package myship
 
 import (
 	"context"
@@ -13,26 +13,25 @@ import (
 	"time"
 
 	"fbwatch/internal/keyword"
-	"fbwatch/internal/myship"
 	"fbwatch/internal/notify"
-	"fbwatch/internal/store"
+	"fbwatch/internal/watch"
 )
 
 const offlinePage = "訊息代碼: 0102M1 此賣場已由賣家自行下架"
 
 // fakeStore 只記住下架狀態與同步次數，其餘都是空的。
 type fakeStore struct {
-	shop     store.Shop
+	shop     Shop
 	enabled  bool
 	synced   int
 	writeErr error
 }
 
-func (f *fakeStore) EnabledShops(context.Context) ([]store.Shop, error) {
+func (f *fakeStore) EnabledShops(context.Context) ([]Shop, error) {
 	if !f.enabled {
 		return nil, nil
 	}
-	return []store.Shop{f.shop}, nil
+	return []Shop{f.shop}, nil
 }
 
 func (f *fakeStore) MarkShopOffline(_ context.Context, _ string, at time.Time) error {
@@ -49,12 +48,12 @@ func (f *fakeStore) MarkShopOnline(context.Context, string) error {
 	return f.writeErr
 }
 
-func (f *fakeStore) SyncShopItems(context.Context, string, []myship.Item, time.Time) (int, bool, error) {
+func (f *fakeStore) SyncShopItems(context.Context, string, []Item, time.Time) (int, bool, error) {
 	f.synced++
 	return 0, false, nil
 }
 
-func (f *fakeStore) PendingShopEvents(context.Context, int) ([]store.ShopEvent, error) {
+func (f *fakeStore) PendingShopEvents(context.Context, int) ([]eventRow, error) {
 	return nil, nil
 }
 func (f *fakeStore) MarkShopEventsNotified(context.Context, []int64, time.Time) error { return nil }
@@ -73,7 +72,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 // harness 是假的賣貨便、假的 Discord 與可以快轉的時鐘。
 type harness struct {
 	t       *testing.T
-	w       *Watcher
+	w       *watch.Watcher
 	st      *fakeStore
 	page    string
 	clock   time.Time
@@ -85,7 +84,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{
 		t:     t,
-		st:    &fakeStore{shop: store.Shop{ID: "GMTEST", Name: "測試賣場"}, enabled: true},
+		st:    &fakeStore{shop: Shop{ID: "GMTEST", Name: "測試賣場"}, enabled: true},
 		clock: time.Date(2026, 12, 18, 2, 53, 0, 0, time.UTC),
 	}
 	discord := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -98,9 +97,10 @@ func newHarness(t *testing.T) *harness {
 	}))
 	t.Cleanup(discord.Close)
 
-	h.w = newWatcher(h.st, notify.NewDiscord(discord.URL), "")
-	h.w.now = func() time.Time { return h.clock }
-	h.w.fetcher.HTTP = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+	src := newSource(h.st)
+	h.w = watch.New(notify.NewDiscord(discord.URL), "", watch.Named{Name: "賣貨便", Source: src})
+	src.now = func() time.Time { return h.clock }
+	src.fetcher.HTTP = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 		h.fetches++
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(h.page))}, nil
 	})}
@@ -118,7 +118,7 @@ func (h *harness) round(d time.Duration) {
 
 func openPage(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile("../myship/testdata/shop.html")
+	b, err := os.ReadFile("testdata/shop.html")
 	if err != nil {
 		t.Fatal(err)
 	}

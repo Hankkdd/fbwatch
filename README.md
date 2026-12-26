@@ -315,6 +315,10 @@ Lint enforces the architecture rules above (the MCP service never touches
 Facebook, `parse` does no I/O, pages open through `browser.Session`). Each error
 says what to do instead; `.golangci.yml` holds the reasons.
 
+`go test` also checks that sources under `internal/sources/` stay independent of
+each other and that shared packages never import one. How to add a source is in
+[docs/design-notes.md](docs/design-notes.md#架構).
+
 Schema changes are plain SQL in `internal/store/migrations/`, applied in
 filename order on every boot, so each one must be idempotent. They define
 schema only — no seed data, since a migration runs on every user's database.
@@ -337,6 +341,7 @@ Covered by `.gitignore`, but the reasons are worth knowing:
 
 ## Documentation
 
+- [AGENTS.md](AGENTS.md) — rules for changing the code, and the checks to run
 - [docs/design-notes.md](docs/design-notes.md) — why it is built this way.
   Mostly corrections made after something broke
 - [docs/SPEC.md](docs/SPEC.md) — technical design and measurements

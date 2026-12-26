@@ -1,12 +1,13 @@
-package notify
+package myship
 
 import (
 	"fmt"
 	"strings"
+
+	"fbwatch/internal/notify"
 )
 
-// ShopEvent 是一則賣貨便的變動。欄位比 store 那邊少 ——
-// 通知只需要這些，多帶會讓這個套件黏上資料庫的形狀。
+// ShopEvent 是一則變動裡排訊息要用的部分，跟資料表的形狀（eventRow）分開。
 type ShopEvent struct {
 	Kind     string // new | relist | price | restock | soldout | removed
 	ShopName string
@@ -103,19 +104,19 @@ func ShopEventMessage(e ShopEvent) string {
 //
 // 還買得到的用大圖（看得清楚才決定要不要搶），已經沒了的用小圖
 // （那只是「有人買走了」的動態，不值得佔滿整個頻道）。
-func ShopEventEmbed(e ShopEvent) Embed {
-	em := Embed{
+func ShopEventEmbed(e ShopEvent) notify.Embed {
+	em := notify.Embed{
 		Title:       e.item(),
 		URL:         e.ShopURL,
 		Description: e.description(),
 		Color:       e.color(),
-		Author:      &EmbedAuthor{Name: e.shop()},
+		Author:      &notify.EmbedAuthor{Name: e.shop()},
 	}
 	if e.ImageURL != "" {
 		if e.actionable() {
-			em.Image = &EmbedImage{URL: e.ImageURL}
+			em.Image = &notify.EmbedImage{URL: e.ImageURL}
 		} else {
-			em.Thumbnail = &EmbedImage{URL: e.ImageURL}
+			em.Thumbnail = &notify.EmbedImage{URL: e.ImageURL}
 		}
 	}
 	return em

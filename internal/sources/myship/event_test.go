@@ -1,4 +1,4 @@
-package notify
+package myship
 
 import (
 	"encoding/json"

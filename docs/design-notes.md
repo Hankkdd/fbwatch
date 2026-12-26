@@ -663,9 +663,30 @@ compose 的 `restart: unless-stopped` 把整個容器連同 Chrome 一起重來�
 ## 架構
 
 ```
-collector ──寫入──> Postgres <──讀取── notifier ──> Discord webhook
-(Chrome + go-rod)   (唯一真實來源)
+collector ──▶ Postgres ──▶ Discord webhook
+(Chrome + go-rod，Facebook)
+
+shops ──▶ Postgres ──▶ Discord webhook
+(純 HTTP，internal/sources 底下的來源)
 ```
 
-collector 只負責取得並寫入原始資料，不做通知、不做分析。爬蟲是最脆弱、
-最不該頻繁改動的部分，加功能不該波及它。
+collector 的抓取是最脆弱、最不該頻繁改動的部分，所以它自成一條路，
+加其他來源不該波及它。
+
+其他來源由 `cmd/shops` 組裝，一個來源一行：
+
+| 位置 | 負責 |
+|---|---|
+| `internal/sources/<來源>` | 這個來源的一切：抓取、解析、SQL、訊息格式、失敗判斷 |
+| `internal/watch` | 共用流程：跑一輪、失敗計數與告警、送出、標記已送。來源要實作的 `Source` 介面也在這裡 |
+| `internal/store`、`notify`、`keyword` 等 | 共用的底層，不認得任何來源 |
+
+共用套件不能引用來源，來源之間也不能互相引用，否則改一個來源就可能弄壞另一個。
+這由 `internal/sources/imports_test.go` 檢查，照路徑判斷，新來源自動涵蓋。
+
+每個來源各跑各的迴圈，每輪各有 10 分鐘上限，所以一個來源卡住時其他來源照樣準時。
+只有送出是輪流的：大家共用一個 Discord webhook，同時送會超過它的速率限制。
+
+加一個來源：新增 `internal/sources/<名稱>` 並實作 `watch.Source`，測試裡套用
+`watchtest.Run`，需要資料表就加一個 migration，最後在 `cmd/shops` 登記一行。
+migration 集中在 `internal/store/migrations`，因為所有服務啟動時跑的是同一套、照檔名排序。

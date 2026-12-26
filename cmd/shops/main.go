@@ -9,20 +9,16 @@ import (
 	"context"
 	"flag"
 	"log"
-	"math/rand"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"fbwatch/internal/notify"
-	"fbwatch/internal/shopwatch"
+	"fbwatch/internal/sources/myship"
 	"fbwatch/internal/store"
+	"fbwatch/internal/watch"
 )
-
-// roundTimeout 是一輪的上限。每個 HTTP 請求自帶 45 秒上限、Discord 15 秒，
-// 正常一輪不到一分鐘；這個上限只是保證不會有哪個呼叫讓迴圈永遠卡住。
-const roundTimeout = 10 * time.Minute
 
 func main() {
 	dsn := flag.String("dsn", os.Getenv("FBWATCH_DSN"), "Postgres DSN")
@@ -54,32 +50,23 @@ func main() {
 	if !dc.Enabled() {
 		log.Print("未設 DISCORD_WEBHOOK_URL，不會送出通知")
 	}
-	w := shopwatch.New(st, dc, os.Getenv("FBWATCH_SUMMON_USER_ID"))
-
-	log.Printf("賣貨便輪詢間隔約 %s", *interval)
-	for {
-		rctx, rcancel := context.WithTimeout(ctx, roundTimeout)
-		if err := w.Run(rctx); err != nil {
-			log.Printf("賣貨便抓取失敗: %v", err)
-		}
-		rcancel()
-
-		if *once {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			log.Print("收到結束訊號")
-			return
-		case <-time.After(jitter(*interval)):
-		}
+	// 要跑的來源，一個一行。
+	sources := []watch.Named{
+		{Name: "賣貨便", Source: myship.New(st)},
 	}
-}
+	w := watch.New(dc, os.Getenv("FBWATCH_SUMMON_USER_ID"), sources...)
 
-// jitter 讓間隔在 ±20% 之間浮動，避免每次都在同一秒打對方的站。
-func jitter(d time.Duration) time.Duration {
-	span := int64(d) * 2 / 5
-	return d - time.Duration(span/2) + time.Duration(rand.Int63n(span+1))
+	for _, s := range sources {
+		log.Printf("%s輪詢間隔約 %s", s.Name, *interval)
+	}
+	if *once {
+		if err := w.Run(ctx); err != nil {
+			log.Print(err)
+		}
+		return
+	}
+	w.Loop(ctx, *interval)
+	log.Print("收到結束訊號")
 }
 
 func envDuration(k string, def time.Duration) time.Duration {

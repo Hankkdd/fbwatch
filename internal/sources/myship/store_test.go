@@ -1,4 +1,4 @@
-package store
+package myship
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"fbwatch/internal/myship"
+	"fbwatch/internal/storetest"
 )
 
 func TestDiffItemFirstSightIsNew(t *testing.T) {
@@ -56,18 +56,32 @@ func TestDiffItemQtyTransitions(t *testing.T) {
 	}
 }
 
-func shopItem(id string, price, stock, remaining int) myship.Item {
-	return myship.Item{
+func shopItem(id string, price, stock, remaining int) Item {
+	return Item{
 		ShopID: "GMTEST", ID: id, Name: "測試商品 " + id,
 		CreatedAt: time.Now(), // 新建的，不是舊商品重新出現
-		Specs: []myship.Spec{{
+		Specs: []Spec{{
 			ID: id + "-1", Price: price, Stock: stock,
 			Reserved: stock - remaining, Remaining: remaining,
 		}},
 	}
 }
 
-func syncShop(t *testing.T, st *Store, ctx context.Context, items []myship.Item, at time.Time) {
+func testStore(t *testing.T) (*shopStore, context.Context) {
+	t.Helper()
+	st, _ := storetest.New(t)
+	return &shopStore{st}, context.Background()
+}
+
+func (s *shopStore) AddShop(ctx context.Context, id, name, note string) error {
+	_, err := s.Pool().Exec(ctx, `
+		INSERT INTO shops (id, name, note) VALUES ($1,$2,$3)
+		ON CONFLICT (id) DO UPDATE SET name = COALESCE(NULLIF(EXCLUDED.name,''), shops.name)`,
+		id, nullableStr(name), nullableStr(note))
+	return err
+}
+
+func syncShop(t *testing.T, st *shopStore, ctx context.Context, items []Item, at time.Time) {
 	t.Helper()
 	if _, _, err := st.SyncShopItems(ctx, "GMTEST", items, at); err != nil {
 		t.Fatalf("SyncShopItems 失敗: %v", err)
@@ -85,12 +99,12 @@ func TestRemovedItemProducesEvent(t *testing.T) {
 	}
 
 	t0 := time.Now().Truncate(time.Second)
-	syncShop(t, st, ctx, []myship.Item{
+	syncShop(t, st, ctx, []Item{
 		shopItem("A", 100, 1, 1), shopItem("B", 200, 1, 1), shopItem("C", 300, 1, 1),
 	}, t0) // 建基準，不產生事件
 
 	// B 被賣家刪掉
-	syncShop(t, st, ctx, []myship.Item{shopItem("A", 100, 1, 1), shopItem("C", 300, 1, 1)},
+	syncShop(t, st, ctx, []Item{shopItem("A", 100, 1, 1), shopItem("C", 300, 1, 1)},
 		t0.Add(time.Minute))
 
 	events, err := st.PendingShopEvents(ctx, 20)
@@ -105,7 +119,7 @@ func TestRemovedItemProducesEvent(t *testing.T) {
 	}
 
 	// 同一件不該每輪重複通知
-	syncShop(t, st, ctx, []myship.Item{shopItem("A", 100, 1, 1), shopItem("C", 300, 1, 1)},
+	syncShop(t, st, ctx, []Item{shopItem("A", 100, 1, 1), shopItem("C", 300, 1, 1)},
 		t0.Add(2*time.Minute))
 	again, err := st.PendingShopEvents(ctx, 20)
 	if err != nil {
@@ -127,7 +141,7 @@ func TestTruncatedFetchDoesNotMarkRemoved(t *testing.T) {
 	}
 
 	t0 := time.Now().Truncate(time.Second)
-	var full []myship.Item
+	var full []Item
 	for _, id := range []string{"A", "B", "C", "D", "E"} {
 		full = append(full, shopItem(id, 100, 1, 1))
 	}
@@ -156,14 +170,14 @@ func TestTruncatedFetchDoesNotMarkRemoved(t *testing.T) {
 	}
 }
 
-func cleanShop(t *testing.T, st *Store, ctx context.Context) {
+func cleanShop(t *testing.T, st *shopStore, ctx context.Context) {
 	t.Helper()
 	for _, q := range []string{
 		`DELETE FROM shop_events WHERE shop_id = 'GMTEST'`,
 		`DELETE FROM shop_items  WHERE shop_id = 'GMTEST'`,
 		`DELETE FROM shops       WHERE id      = 'GMTEST'`,
 	} {
-		if _, err := st.pool.Exec(ctx, q); err != nil {
+		if _, err := st.Pool().Exec(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,7 +189,7 @@ func TestShopOfflineRoundTrip(t *testing.T) {
 	st, ctx := testStore(t)
 	const id = "GMOFFLINE"
 	cleanup := func() {
-		if _, err := st.pool.Exec(ctx, `DELETE FROM shops WHERE id = $1`, id); err != nil {
+		if _, err := st.Pool().Exec(ctx, `DELETE FROM shops WHERE id = $1`, id); err != nil {
 			t.Errorf("清理失敗: %v", err)
 		}
 	}
