@@ -37,6 +37,7 @@
 ```bash
 cta check
 cta run -- <指令...>
+cta report    # push 之後跑，把結果放到 PR 上
 ```
 
 沒裝的話自己跑，和 CI 相同：
