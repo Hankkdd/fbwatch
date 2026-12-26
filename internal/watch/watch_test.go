@@ -8,7 +8,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"fbwatch/internal/notify"
 	"fbwatch/internal/watch"
@@ -45,6 +48,7 @@ type message struct {
 // discord 收下訊息；內容含 reject 的回 500。
 func discord(t *testing.T, reject string) (*notify.Discord, *[]message) {
 	t.Helper()
+	var mu sync.Mutex // 各來源同時送
 	var got []message
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		var m message
@@ -55,6 +59,8 @@ func discord(t *testing.T, reject string) (*notify.Discord, *[]message) {
 			rw.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		got = append(got, m)
 		rw.WriteHeader(http.StatusNoContent)
 	}))
@@ -147,4 +153,44 @@ func TestRunIsolatesSources(t *testing.T) {
 	if len(broken.marked) != 0 {
 		t.Errorf("抓取失敗的來源不該標記，實得 %v", broken.marked)
 	}
+}
+
+// 一個來源卡到時間上限，其他來源照樣準時跑，也不會被一起取消。
+func TestLoopStuckSourceDoesNotDelayOthers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) { // 時間是假的，十分鐘瞬間過完
+		var stuckFor time.Duration
+		stuck := &fakeSource{fetch: func(ctx context.Context, _ *watch.Reporter) error {
+			start := time.Now()
+			<-ctx.Done()
+			if stuckFor == 0 {
+				stuckFor = time.Since(start)
+			}
+			return ctx.Err()
+		}}
+		rounds := 0
+		healthy := &fakeSource{fetch: func(ctx context.Context, _ *watch.Reporter) error {
+			time.Sleep(time.Second)
+			if ctx.Err() == nil {
+				rounds++
+			}
+			return nil
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+		defer cancel()
+		w := watch.New(nil, "", watch.Named{Name: "卡住", Source: stuck}, watch.Named{Name: "正常", Source: healthy})
+
+		w.Loop(ctx, time.Minute)
+		if rounds < 7 { // 間隔最長 72 秒加上抓取 1 秒，9 分鐘至少 7 輪
+			t.Errorf("另一個來源卡住時該照樣每分鐘跑一輪，9 分鐘只跑了 %d 輪", rounds)
+		}
+
+		stuckFor, rounds = 0, 0
+		if err := w.Run(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("卡住的來源該回報逾時，實得 %v", err)
+		}
+		if stuckFor != 10*time.Minute || rounds != 1 {
+			t.Errorf("卡住的該在 10 分鐘被中止、正常的該跑完一輪，實得 %s、%d 輪", stuckFor, rounds)
+		}
+	})
 }

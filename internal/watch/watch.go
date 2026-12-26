@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand"
+	"sync"
 	"time"
 
 	"fbwatch/internal/notify"
@@ -16,10 +18,15 @@ import (
 // maxPerRound 是每個來源一輪最多送幾則，剩下的留到下一輪。
 const maxPerRound = 20
 
+// roundTimeout 是一個來源跑一輪的上限。每個 HTTP 請求自帶 45 秒上限、Discord 15 秒，
+// 正常一輪不到一分鐘；這個上限只是保證不會有哪個呼叫讓來源永遠卡住。
+const roundTimeout = 10 * time.Minute
+
 // Source 是一個輪詢來源。watchtest.Run 是每個來源都要通過的共用測試。
 type Source interface {
 	// Fetch 抓一次、跟上一輪比對，把變動存下來。個別對象的失敗與狀態改變交給 r，
 	// 回傳錯誤代表這一輪做不下去，這個來源這輪就不送通知。
+	// ctx 到期時要盡快返回，不然這個來源的下一輪開始不了。
 	Fetch(ctx context.Context, r *Reporter) error
 	// Pending 回傳最多 limit 則還沒標記的通知，依送出順序。
 	Pending(ctx context.Context, limit int) ([]Notification, error)
@@ -47,6 +54,7 @@ type Watcher struct {
 	summonID  string
 	sources   []Named
 	reporters []*Reporter // 跟 sources 同順序；各來源分開計數，對象編號才不會互撞
+	sending   sync.Mutex  // 各來源共用一個 webhook，輪流送才守得住它的速率限制
 }
 
 // New 建立 Watcher。summonID 是比價 bot 的 Discord 使用者 ID，空字串代表不召喚。
@@ -58,19 +66,58 @@ func New(dc *notify.Discord, summonID string, sources ...Named) *Watcher {
 	return w
 }
 
-// Run 讓每個來源跑一輪。一個來源失敗不影響其他來源。
+// Run 讓每個來源同時各跑一輪，全部跑完才返回。一個來源失敗或卡住不影響其他來源。
 func (w *Watcher) Run(ctx context.Context) error {
-	var errs []error
-	for i, s := range w.sources {
-		err := s.Fetch(ctx, w.reporters[i])
-		if err == nil {
-			err = w.send(ctx, s)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s抓取失敗: %w", s.Name, err))
-		}
-	}
+	errs := make([]error, len(w.sources))
+	w.each(func(i int) { errs[i] = w.round(ctx, i) })
 	return errors.Join(errs...)
+}
+
+// Loop 讓每個來源照自己的步調一直跑，直到 ctx 結束。
+// 來源之間不互等：一個來源跑得久，其他來源照樣準時開始下一輪。
+func (w *Watcher) Loop(ctx context.Context, interval time.Duration) {
+	w.each(func(i int) {
+		for {
+			if err := w.round(ctx, i); err != nil {
+				log.Print(err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(jitter(interval)):
+			}
+		}
+	})
+}
+
+// each 替每個來源各開一個 goroutine 執行 f，等全部結束。
+func (w *Watcher) each(f func(i int)) {
+	var wg sync.WaitGroup
+	for i := range w.sources {
+		wg.Go(func() { f(i) })
+	}
+	wg.Wait()
+}
+
+// round 讓第 i 個來源跑一輪，時間上限各算各的。
+func (w *Watcher) round(ctx context.Context, i int) error {
+	ctx, cancel := context.WithTimeout(ctx, roundTimeout)
+	defer cancel()
+	s := w.sources[i]
+	err := s.Fetch(ctx, w.reporters[i])
+	if err == nil {
+		err = w.send(ctx, s)
+	}
+	if err != nil {
+		return fmt.Errorf("%s抓取失敗: %w", s.Name, err)
+	}
+	return nil
+}
+
+// jitter 讓間隔在 ±20% 之間浮動，避免每次都在同一秒打對方的站。
+func jitter(d time.Duration) time.Duration {
+	span := int64(d) * 2 / 5
+	return d - time.Duration(span/2) + time.Duration(rand.Int63n(span+1))
 }
 
 func (w *Watcher) send(ctx context.Context, s Named) error {
@@ -89,18 +136,28 @@ func (w *Watcher) send(ctx context.Context, s Named) error {
 			summon = w.summonID
 			msg = notify.WithMention(msg, w.summonID)
 		}
-		if err := w.dc.SendEmbedMentioning(ctx, msg, n.Card, summon); err != nil {
+		if err := w.post(ctx, msg, n.Card, summon); err != nil {
 			log.Printf("%s通知送出失敗: %v", s.Name, err)
 			break
 		}
 		sent = append(sent, n.ID)
-		time.Sleep(time.Second) // Discord webhook 有速率限制
 	}
 	if len(sent) == 0 {
 		return nil
 	}
 	log.Printf("%s已通知 %d 筆", s.Name, len(sent))
 	return s.MarkNotified(ctx, sent)
+}
+
+// post 送出一則後停一秒再放下一則，因為 Discord webhook 有速率限制。
+func (w *Watcher) post(ctx context.Context, msg string, card notify.Embed, summonID string) error {
+	w.sending.Lock()
+	defer w.sending.Unlock()
+	if err := w.dc.SendEmbedMentioning(ctx, msg, card, summonID); err != nil {
+		return err
+	}
+	time.Sleep(time.Second)
+	return nil
 }
 
 // Reporter 讓來源在抓取途中回報狀況，要告警的當下就送出。

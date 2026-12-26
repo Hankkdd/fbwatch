@@ -684,6 +684,9 @@ collector 的抓取是最脆弱、最不該頻繁改動的部分，所以它自�
 共用套件不能引用來源，來源之間也不能互相引用，否則改一個來源就可能弄壞另一個。
 這由 `internal/sources/imports_test.go` 檢查，照路徑判斷，新來源自動涵蓋。
 
+每個來源各跑各的迴圈，每輪各有 10 分鐘上限，所以一個來源卡住時其他來源照樣準時。
+只有送出是輪流的：大家共用一個 Discord webhook，同時送會超過它的速率限制。
+
 加一個來源：新增 `internal/sources/<名稱>` 並實作 `watch.Source`，測試裡套用
 `watchtest.Run`，需要資料表就加一個 migration，最後在 `cmd/shops` 登記一行。
 migration 集中在 `internal/store/migrations`，因為所有服務啟動時跑的是同一套、照檔名排序。
