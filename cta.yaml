@@ -1,0 +1,26 @@
+# 專案的全部檢查：`cta check`。和 CI 相同，多擋「資料庫測試被安靜跳過」。
+name: fbwatch
+image: golang:1.26
+env:
+  GOPATH: /cache/go
+  FBWATCH_TEST_DSN: postgres://fbwatch:fbwatch@127.0.0.1:5432/fbwatch_test?sslmode=disable
+setup: go mod download && go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+services:
+  - name: postgres
+    image: postgres:17-alpine
+    env: {POSTGRES_USER: fbwatch, POSTGRES_PASSWORD: fbwatch, POSTGRES_DB: fbwatch_test}
+    tmpfs: [/var/lib/postgresql/data]
+    ready: pg_isready -h 127.0.0.1 -U fbwatch -d fbwatch_test
+steps:
+  - name: 格式
+    run: files=$(gofmt -l cmd internal); echo "$files"; test -z "$files"
+  - name: go vet
+    run: go vet ./...
+  - name: golangci-lint
+    run: /cache/go/bin/golangci-lint run
+  - name: 編譯
+    run: go build ./...
+  - name: 測試
+    run: go test -count=1 -v ./...
+    forbid: '^\s*--- SKIP'
+    show: '--- FAIL|_test\.go:\d+:|^FAIL|^panic:'
