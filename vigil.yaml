@@ -32,3 +32,12 @@ checks:
       ORDER BY l.notified_at DESC
       LIMIT 30
     ratio: {last: 30, bad_percent: 25, recover_percent: 15, within: 7d}
+
+# 服務資訊，只供 `vigil show` 顯示。根據：README.md、compose.yaml、.github/workflows/ci.yml。
+repository: Hankkdd/fbwatch
+deployment:
+  method: "docker compose up -d --build（mcp 要在 .env 設 COMPOSE_PROFILES=mcp）；見 README.md"
+verify:
+  ci: "GitHub Actions ci.yml：gofmt、go vet、golangci-lint、go build、go test；本機 cta check"
+# mcp 設了 AGENT_HUB_URL 時會連 Agent Hub。
+dependencies: ["systemd:agent-hub-prod"]
