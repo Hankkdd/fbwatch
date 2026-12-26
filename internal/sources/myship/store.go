@@ -1,13 +1,15 @@
-package store
+package myship
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
-	"fbwatch/internal/keyword"
-	"fbwatch/internal/myship"
+	"github.com/jackc/pgx/v5"
+
+	"fbwatch/internal/store"
 )
 
 // ErrIncompleteFetch 是這輪抓到的商品數掉太多，判定頁面沒回傳完整。
@@ -18,6 +20,9 @@ import (
 // 要嘛賣家真的清了四成以上的貨，而保護機制正把真實的下架擋在外面。
 var ErrIncompleteFetch = errors.New("抓取不完整")
 
+// shopStore 是賣貨便的資料存取：共用的 Store 加上賣場、商品與變動這三張表。
+type shopStore struct{ *store.Store }
+
 type Shop struct {
 	ID   string
 	Name string
@@ -26,8 +31,8 @@ type Shop struct {
 }
 
 // EnabledShops 回傳要監控的賣貨便賣場，包含暫時下架的。每輪重讀，改 enabled 即時生效。
-func (s *Store) EnabledShops(ctx context.Context) ([]Shop, error) {
-	rows, err := s.pool.Query(ctx,
+func (s *shopStore) EnabledShops(ctx context.Context) ([]Shop, error) {
+	rows, err := s.Pool().Query(ctx,
 		`SELECT id, COALESCE(NULLIF(label,''), name, ''), offline_since FROM shops WHERE enabled ORDER BY added_at`)
 	if err != nil {
 		return nil, err
@@ -45,15 +50,8 @@ func (s *Store) EnabledShops(ctx context.Context) ([]Shop, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) AddShop(ctx context.Context, id, name, note string) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO shops (id, name, note) VALUES ($1,$2,$3)
-		ON CONFLICT (id) DO UPDATE SET name = COALESCE(NULLIF(EXCLUDED.name,''), shops.name)`,
-		id, nullableStr(name), nullableStr(note))
-	return err
-}
-
-type ShopEvent struct {
+// eventRow 是 shop_events 的一列，附上商品名稱等通知要用的欄位。
+type eventRow struct {
 	ID       int64
 	ShopID   string
 	ItemID   string
@@ -71,9 +69,9 @@ type ShopEvent struct {
 //
 // 賣場第一次出現時只建基準、不產生事件 —— 否則首次執行會把整個賣場
 // （實測 143 件）當成新上架全部通知出去。
-func (s *Store) SyncShopItems(ctx context.Context, shopID string, items []myship.Item, now time.Time) (events int, seeded bool, err error) {
+func (s *shopStore) SyncShopItems(ctx context.Context, shopID string, items []Item, now time.Time) (events int, seeded bool, err error) {
 	var existing int
-	if err := s.pool.QueryRow(ctx,
+	if err := s.Pool().QueryRow(ctx,
 		`SELECT count(*) FROM shop_items WHERE shop_id = $1`, shopID).Scan(&existing); err != nil {
 		return 0, false, err
 	}
@@ -81,7 +79,7 @@ func (s *Store) SyncShopItems(ctx context.Context, shopID string, items []myship
 
 	// 開始追蹤的時間，用來分辨「真的新上架」與「舊商品重新出現」
 	var watchSince time.Time
-	if err := s.pool.QueryRow(ctx,
+	if err := s.Pool().QueryRow(ctx,
 		`SELECT added_at FROM shops WHERE id = $1`, shopID).Scan(&watchSince); err != nil {
 		return 0, false, err
 	}
@@ -92,13 +90,13 @@ func (s *Store) SyncShopItems(ctx context.Context, shopID string, items []myship
 		var oldPrice, oldQty *int
 		var removedAt *time.Time
 		var found bool
-		err := s.pool.QueryRow(ctx,
+		err := s.Pool().QueryRow(ctx,
 			`SELECT price, inventory, removed_at FROM shop_items WHERE shop_id=$1 AND item_id=$2`,
 			shopID, it.ID).Scan(&oldPrice, &oldQty, &removedAt)
 		switch {
 		case err == nil:
 			found = true
-		case isNoRows(err):
+		case errors.Is(err, pgx.ErrNoRows):
 			found = false
 		default:
 			return events, seeded, err
@@ -121,7 +119,7 @@ func (s *Store) SyncShopItems(ctx context.Context, shopID string, items []myship
 			createdAt = &c
 		}
 		// 重新出現的要把 removed_at 清掉，否則它會一直被當成已移除
-		if _, err := s.pool.Exec(ctx, `
+		if _, err := s.Pool().Exec(ctx, `
 			INSERT INTO shop_items (shop_id, item_id, name, description, price, inventory, stock,
 			                        status, image, created_at, first_seen, last_seen)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
@@ -143,7 +141,7 @@ func (s *Store) SyncShopItems(ctx context.Context, shopID string, items []myship
 	// 是這次抓取不完整 —— 寧可晚一輪偵測到移除，也不要噴出幾十則假通知。
 	if !seeded && len(items) > 0 {
 		var live int
-		if err := s.pool.QueryRow(ctx,
+		if err := s.Pool().QueryRow(ctx,
 			`SELECT count(*) FROM shop_items WHERE shop_id = $1 AND removed_at IS NULL`,
 			shopID).Scan(&live); err != nil {
 			return events, seeded, err
@@ -169,8 +167,8 @@ func (s *Store) SyncShopItems(ctx context.Context, shopID string, items []myship
 // 賣貨便上「賣掉」有兩種長相：庫存降到 0，或賣家直接把商品刪掉 ——
 // 指名預訂品（「Mr.X 專拍」）幾乎都是後者，買家付完款就下架。
 // 只比對本輪抓到的商品永遠看不到第二種，2026-10-08 那 18 件就是這樣漏掉的。
-func (s *Store) markRemoved(ctx context.Context, shopID string, now time.Time) (int, error) {
-	rows, err := s.pool.Query(ctx, `
+func (s *shopStore) markRemoved(ctx context.Context, shopID string, now time.Time) (int, error) {
+	rows, err := s.Pool().Query(ctx, `
 		UPDATE shop_items SET removed_at = $2
 		WHERE shop_id = $1 AND removed_at IS NULL AND last_seen < $2
 		RETURNING item_id, price, inventory`, shopID, now)
@@ -197,7 +195,7 @@ func (s *Store) markRemoved(ctx context.Context, shopID string, now time.Time) (
 	}
 
 	for _, g := range list {
-		if _, err := s.pool.Exec(ctx, `
+		if _, err := s.Pool().Exec(ctx, `
 			INSERT INTO shop_events (shop_id, item_id, kind, old_price, old_qty, detected_at)
 			VALUES ($1,$2,'removed',$3,$4,$5)`, shopID, g.id, g.price, g.qty, now); err != nil {
 			return 0, err
@@ -238,9 +236,9 @@ func diffItem(found, preexisting bool, oldPrice, oldQty *int, price, qty int) []
 	return out
 }
 
-func (s *Store) insertShopEvent(ctx context.Context, shopID, itemID, kind string,
+func (s *shopStore) insertShopEvent(ctx context.Context, shopID, itemID, kind string,
 	oldPrice, oldQty *int, price, qty int, now time.Time) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.Pool().Exec(ctx, `
 		INSERT INTO shop_events (shop_id, item_id, kind, old_price, new_price, old_qty, new_qty, detected_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		shopID, itemID, kind, oldPrice, nullableInt(price), oldQty, qty, now)
@@ -248,8 +246,8 @@ func (s *Store) insertShopEvent(ctx context.Context, shopID, itemID, kind string
 }
 
 // PendingShopEvents 回傳尚未通知的變動，附上商品名稱。
-func (s *Store) PendingShopEvents(ctx context.Context, limit int) ([]ShopEvent, error) {
-	rows, err := s.pool.Query(ctx, `
+func (s *shopStore) PendingShopEvents(ctx context.Context, limit int) ([]eventRow, error) {
+	rows, err := s.Pool().Query(ctx, `
 		SELECT e.id, e.shop_id, e.item_id, e.kind, COALESCE(i.name,''), COALESCE(i.image,''), COALESCE(i.status,''),
 		       COALESCE(e.old_price,0), COALESCE(e.new_price,0),
 		       COALESCE(e.old_qty,0), COALESCE(e.new_qty,0)
@@ -262,9 +260,9 @@ func (s *Store) PendingShopEvents(ctx context.Context, limit int) ([]ShopEvent, 
 	}
 	defer rows.Close()
 
-	var out []ShopEvent
+	var out []eventRow
 	for rows.Next() {
-		var e ShopEvent
+		var e eventRow
 		if err := rows.Scan(&e.ID, &e.ShopID, &e.ItemID, &e.Kind, &e.Name, &e.Image, &e.Status,
 			&e.OldPrice, &e.NewPrice, &e.OldQty, &e.NewQty); err != nil {
 			return nil, err
@@ -274,11 +272,11 @@ func (s *Store) PendingShopEvents(ctx context.Context, limit int) ([]ShopEvent, 
 	return out, rows.Err()
 }
 
-func (s *Store) MarkShopEventsNotified(ctx context.Context, ids []int64, now time.Time) error {
+func (s *shopStore) MarkShopEventsNotified(ctx context.Context, ids []int64, now time.Time) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx,
+	_, err := s.Pool().Exec(ctx,
 		`UPDATE shop_events SET notified_at = $2 WHERE id = ANY($1) AND notified_at IS NULL`,
 		ids, now)
 	return err
@@ -286,49 +284,38 @@ func (s *Store) MarkShopEventsNotified(ctx context.Context, ids []int64, now tim
 
 // MarkAllShopEventsNotified 把某賣場目前所有未通知的事件標成已通知，
 // 用於首次建立基準後的保險。
-func (s *Store) MarkAllShopEventsNotified(ctx context.Context, shopID string, now time.Time) error {
-	_, err := s.pool.Exec(ctx,
+func (s *shopStore) MarkAllShopEventsNotified(ctx context.Context, shopID string, now time.Time) error {
+	_, err := s.Pool().Exec(ctx,
 		`UPDATE shop_events SET notified_at = $2 WHERE shop_id = $1 AND notified_at IS NULL`,
 		shopID, now)
 	return err
 }
 
-// EnabledKeywords 回傳要比對的主題。每輪重讀，改表即時生效。
-func (s *Store) EnabledKeywords(ctx context.Context) ([]keyword.Rule, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT label, line, priority, patterns, summon FROM keywords WHERE enabled ORDER BY priority, label`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []keyword.Rule
-	for rows.Next() {
-		var label, line string
-		var priority int
-		var patterns []string
-		var summon bool
-		if err := rows.Scan(&label, &line, &priority, &patterns, &summon); err != nil {
-			return nil, err
-		}
-		r := keyword.NewRule(label, line, priority, patterns)
-		r.Summon = summon
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 // MarkShopOffline 記下賣場被賣家下架的時間。已經記過的保留原本的時間。
 //
 // 不動 enabled：那是使用者的決定，賣家暫時關店不該替他改掉。
-func (s *Store) MarkShopOffline(ctx context.Context, id string, at time.Time) error {
-	_, err := s.pool.Exec(ctx,
+func (s *shopStore) MarkShopOffline(ctx context.Context, id string, at time.Time) error {
+	_, err := s.Pool().Exec(ctx,
 		`UPDATE shops SET offline_since = $2 WHERE id = $1 AND offline_since IS NULL`, id, at)
 	return err
 }
 
 // MarkShopOnline 清掉下架紀錄，賣場回到正常的輪詢節奏。
-func (s *Store) MarkShopOnline(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE shops SET offline_since = NULL WHERE id = $1`, id)
+func (s *shopStore) MarkShopOnline(ctx context.Context, id string) error {
+	_, err := s.Pool().Exec(ctx, `UPDATE shops SET offline_since = NULL WHERE id = $1`, id)
 	return err
+}
+
+func nullableInt(v int) *int {
+	if v <= 0 || v > math.MaxInt32 {
+		return nil
+	}
+	return &v
+}
+
+func nullableStr(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }

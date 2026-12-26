@@ -16,8 +16,9 @@ import (
 	"time"
 
 	"fbwatch/internal/notify"
-	"fbwatch/internal/shopwatch"
+	"fbwatch/internal/sources/myship"
 	"fbwatch/internal/store"
+	"fbwatch/internal/watch"
 )
 
 // roundTimeout 是一輪的上限。每個 HTTP 請求自帶 45 秒上限、Discord 15 秒，
@@ -54,13 +55,19 @@ func main() {
 	if !dc.Enabled() {
 		log.Print("未設 DISCORD_WEBHOOK_URL，不會送出通知")
 	}
-	w := shopwatch.New(st, dc, os.Getenv("FBWATCH_SUMMON_USER_ID"))
+	// 要跑的來源，一個一行。
+	sources := []watch.Named{
+		{Name: "賣貨便", Source: myship.New(st)},
+	}
+	w := watch.New(dc, os.Getenv("FBWATCH_SUMMON_USER_ID"), sources...)
 
-	log.Printf("賣貨便輪詢間隔約 %s", *interval)
+	for _, s := range sources {
+		log.Printf("%s輪詢間隔約 %s", s.Name, *interval)
+	}
 	for {
 		rctx, rcancel := context.WithTimeout(ctx, roundTimeout)
 		if err := w.Run(rctx); err != nil {
-			log.Printf("賣貨便抓取失敗: %v", err)
+			log.Print(err)
 		}
 		rcancel()
 

@@ -14,7 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"fbwatch/internal/blob"
-	"fbwatch/internal/myship"
+	"fbwatch/internal/sources/myship"
 )
 
 type tools struct {

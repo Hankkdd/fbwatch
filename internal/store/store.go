@@ -40,6 +40,9 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
+// Pool 給各來源讀寫自己的資料表，讓它們的 SQL 不必放在這個套件。
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 // MigrateLockKey 是 Migrate 用的 advisory lock 編號，任意但必須固定。
 const MigrateLockKey = 7_211_000_001
 

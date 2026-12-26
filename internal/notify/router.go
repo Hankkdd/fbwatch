@@ -18,7 +18,7 @@ func NewRouter(def *Discord, lookup func(string) string) *Router {
 	return &Router{def: def, lookup: lookup, cache: map[string]*Discord{}}
 }
 
-// Default 回傳預設管道。告警與賣貨便變動都走這個 ——
+// Default 回傳預設管道。告警與社團以外的來源都走這個 ——
 // 只有社團貼文會分流，系統訊息永遠送到主頻道。
 func (r *Router) Default() *Discord { return r.def }
 
