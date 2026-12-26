@@ -36,7 +36,8 @@ checks:
 # 服務資訊，只供 `vigil show` 顯示。根據：README.md、compose.yaml、.github/workflows/ci.yml。
 repository: Hankkdd/fbwatch
 deployment:
-  method: "docker compose up -d --build（mcp 要在 .env 設 COMPOSE_PROFILES=mcp）；見 README.md"
+  # 主 checkout 可能有還沒提交的改動，所以從乾淨的 worktree 部署，.env 和資料目錄仍用主 checkout 的。
+  method: "在 ~/worktrees/fbwatch-deploy 切到 origin/main，跑 docker compose -p fbwatch --env-file ~/fb-group-watch/.env -f compose.yaml build <元件>，再跑 docker compose -p fbwatch --env-file ~/fb-group-watch/.env -f compose.yaml --project-directory ~/fb-group-watch up -d --no-deps --no-build <元件>"
 verify:
   ci: "GitHub Actions ci.yml：gofmt、go vet、golangci-lint、go build、go test；本機 cta check"
 # mcp 設了 AGENT_HUB_URL 時會連 Agent Hub。
