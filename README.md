@@ -341,7 +341,7 @@ Covered by `.gitignore`, but the reasons are worth knowing:
 
 ## Documentation
 
-- [AGENTS.md](AGENTS.md) — where to start reading for each kind of change, and the checks to run
+- [AGENTS.md](AGENTS.md) — rules for changing the code, and the checks to run
 - [docs/design-notes.md](docs/design-notes.md) — why it is built this way.
   Mostly corrections made after something broke
 - [docs/SPEC.md](docs/SPEC.md) — technical design and measurements

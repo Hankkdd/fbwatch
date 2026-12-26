@@ -6,26 +6,14 @@
 - `cmd/shops`：輪詢 `internal/sources/` 底下的來源，不需要瀏覽器。
 - `cmd/mcp`：唯讀查詢服務，給外部 bot 用。
 
-## 先讀哪些檔案
+## 文件
 
-照你要做的事，只讀那一列就能開始，不夠再擴大。
-
-| 要做的事 | 先讀 |
-|---|---|
-| 加一個來源 | `internal/watch/watch.go`（要實作的介面和共用流程）、`internal/sources/myship/` 的 `source.go`、`store.go`、`source_test.go`（範例）、`cmd/shops/main.go`（登記） |
-| 改賣貨便 | 解析 `parse.go`、判斷變動 `store.go`、訊息 `event.go`、告警門檻 `source.go`，都在 `internal/sources/myship/` |
-| 改來源共用的輪詢、告警、送出 | `internal/watch/` |
-| 改 Facebook 貼文的解析 | `internal/parse/` 裡對應的檔案和同名測試：價格 `price.go`、標題 `title.go`、連結 `permalink.go`、其餘 `parse.go` |
-| 改 Facebook 的抓取或通知 | `cmd/collect/main.go` 的 `collectGroup`、`sendPending` |
-| 改關鍵字或召喚規則 | `internal/keyword/keyword.go` |
-| 改 MCP 工具 | `cmd/mcp/` 裡同名的檔案，登記在 `main.go` |
-| 改資料表 | 下面「資料表」一節和最新一個 migration |
-
-`docs/design-notes.md` 很長，記的是每個決定的理由。先 `grep -n '^##'` 找到相關的一節再讀。
+`docs/design-notes.md` 很長，記的是每個決定的理由。先用 `grep -n '^##'` 找到相關的一節再讀。
 `docs/SPEC.md`、`docs/REQUIREMENTS.md` 是早期規劃，和程式不同時以程式為準。
 
 ## 規矩
 
+- 加一個來源：照 `docs/design-notes.md` 的「架構」一節，範例是 `internal/sources/myship/`。
 - 來源之間不能互相引用，共用套件不能引用來源。測試會擋。
 - 測試不碰外部網站，用假的 HTTP 回應。
 - 不讀 `.env`，不連正式資料庫，不為了測試執行 `docker compose`。
