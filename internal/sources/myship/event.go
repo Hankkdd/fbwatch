@@ -65,9 +65,9 @@ func (e ShopEvent) Notification() watch.Notification {
 	if e.Used {
 		summary += "（二手）"
 	}
-	important := e.Kind == "new" || e.Kind == "relist" || e.Kind == "restock" || e.Kind == "price"
+	available := e.Kind == "new" || e.Kind == "relist" || e.Kind == "restock" || e.Kind == "price"
 	return watch.Notification{Title: e.item(), Body: e.description(), URL: e.ShopURL,
-		ImageURL: e.ImageURL, ShopName: e.shop(), Summary: summary, Kind: e.Kind, Important: important}
+		ImageURL: e.ImageURL, ShopName: e.shop(), Summary: summary, Kind: e.Kind, Available: available}
 }
 
 // description 說明發生什麼，以及還剩幾件。

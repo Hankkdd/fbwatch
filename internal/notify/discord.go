@@ -57,7 +57,9 @@ func (d *Discord) SendMentioning(ctx context.Context, content, userID string) er
 	return d.post(ctx, map[string]any{"content": content, "allowed_mentions": allowedMentions(userID)})
 }
 
-// SendEmbedMentioning 送出帶卡片的訊息並指定允許通知的對象。
+// SendEmbedMentioning 送出一則帶卡片的訊息，通知規則同 SendMentioning。
+//
+// content 仍然要給：手機推播顯示的是 content，只有 embed 的訊息推播出來會是空的一條。
 func (d *Discord) SendEmbedMentioning(ctx context.Context, content string, e Embed, userID string) error {
 	return d.post(ctx, map[string]any{
 		"content": content, "embeds": []Embed{e}, "allowed_mentions": allowedMentions(userID),

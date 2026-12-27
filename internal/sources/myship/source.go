@@ -229,7 +229,7 @@ func (s *Source) Pending(ctx context.Context, limit int) ([]watch.Notification, 
 		}
 		n := ev.Notification()
 		n.ID = e.ID
-		n.Summon = ev.Summonable() && keyword.Summons(rules, e.Name)
+		n.Important = ev.Summonable() && keyword.Summons(rules, e.Name)
 		out = append(out, n)
 	}
 	return out, nil

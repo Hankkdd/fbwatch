@@ -23,10 +23,15 @@ func sourceOf(dir string) (name string, inside bool) {
 	return name, ok
 }
 
+// within 說明 dir 是不是 root 或在它底下。
+func within(dir, root string) bool {
+	return dir == root || strings.HasPrefix(dir, root+"/")
+}
+
 // violation 說明 dir 裡的程式為什麼不能引用 imported，可以的話回傳空字串。
 // 兩個參數都是相對於 repo 根目錄的路徑。
 func violation(dir, imported string) string {
-	if (dir == "internal/watch" || strings.HasPrefix(dir, "internal/watch/") || dir == sourcesDir || strings.HasPrefix(dir, sourcesDir+"/")) && (imported == "internal/notify" || strings.HasPrefix(imported, "internal/notify/")) {
+	if (within(dir, "internal/watch") || within(dir, sourcesDir)) && within(imported, "internal/notify") {
 		return "核心與來源不能引用通知管道"
 	}
 	target, ok := sourceOf(imported)

@@ -14,7 +14,8 @@
 ## 規矩
 
 - 加一個來源：照 `docs/design-notes.md` 的「架構」一節，範例是 `internal/sources/myship/`。
-- 來源之間不能互相引用，共用套件不能引用來源。測試會擋。
+- 換或改 `shops` 的通知管道：照 `internal/watch/watch.go` 的 `Channel` 介面，範例是 `internal/notify/discord/`，在 `cmd/shops/main.go` 組裝。
+- 來源之間不能互相引用，共用套件不能引用來源，核心和來源不能引用通知管道。測試會擋。
 - 測試不碰外部網站，用假的 HTTP 回應。
 - 不讀 `.env`，不連正式資料庫，不為了測試執行 `docker compose`。
 - 註解和設計筆記寫中文，只寫程式看不出來的理由。commit 用英文一行 `<type>: <summary>`。
@@ -60,9 +61,3 @@ export FBWATCH_TEST_DSN="postgres://fbwatch:fbwatch@$(docker port "$name" 5432)/
 go test -count=1 ./...
 docker stop "$name"
 ```
-
-## 先讀哪些檔案
-
-| 工作 | 檔案 |
-|---|---|
-| 換或改通知管道 | `internal/watch/watch.go`、`internal/notify/discord/discord.go`、`cmd/shops/main.go` |

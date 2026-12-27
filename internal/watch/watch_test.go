@@ -61,12 +61,12 @@ func (f *fakeChannel) SendStatus(_ context.Context, msg string) error {
 
 func TestRunMarksOnlyWhatWasSent(t *testing.T) {
 	dc := &fakeChannel{reject: "壞的"}
-	src := &fakeSource{pending: []watch.Notification{{ID: 1, Title: "好的", Summon: true}, {ID: 2, Title: "壞的"}, {ID: 3, Title: "後面的"}}}
+	src := &fakeSource{pending: []watch.Notification{{ID: 1, Title: "好的", Important: true}, {ID: 2, Title: "壞的"}, {ID: 3, Title: "後面的"}}}
 	w := watch.New(dc, watch.Named{Name: "甲", Source: src})
 	if err := w.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(src.marked, []int64{1}) || len(dc.sent) != 1 || !dc.sent[0].Summon {
+	if !reflect.DeepEqual(src.marked, []int64{1}) || len(dc.sent) != 1 || !dc.sent[0].Important {
 		t.Fatalf("送出或標記錯誤: %+v %v", dc.sent, src.marked)
 	}
 	src.pending = src.pending[1:]

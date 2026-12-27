@@ -42,8 +42,8 @@ func TestLegacyRequests(t *testing.T) {
 	defer srv.Close()
 	c := New(srv.URL, "42")
 	ns := []watch.Notification{
-		{Title: "限量版海報", ShopName: "範例賣場", Summary: "新上架 $1200", Body: "新上架 $1200　剩 1 件", Kind: "new", Important: true, Summon: true},
-		{Title: "限量版海報", ShopName: "範例賣場", Summary: "$1500 ↓ $1200", Body: "$1500 ↓ $1200　剩 1 件", Kind: "price", Important: true, Summon: true},
+		{Title: "限量版海報", ShopName: "範例賣場", Summary: "新上架 $1200", Body: "新上架 $1200　剩 1 件", Kind: "new", Available: true, Important: true},
+		{Title: "限量版海報", ShopName: "範例賣場", Summary: "$1500 ↓ $1200", Body: "$1500 ↓ $1200　剩 1 件", Kind: "price", Available: true, Important: true},
 		{Title: "限量版海報", ShopName: "範例賣場", Summary: "完售", Body: "完售　原價 $1200", Kind: "soldout"},
 		{Title: "限量版海報", ShopName: "範例賣場", Summary: "已從賣場消失", Body: "已從賣場消失　原價 $1500", Kind: "removed"},
 	}
@@ -74,7 +74,7 @@ func TestNoSummon(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := New(srv.URL, tc.id)
-			if err := c.SendChange(context.Background(), watch.Notification{Title: "內容", ShopName: "賣場", Summary: "變動", Summon: tc.summon}); err != nil {
+			if err := c.SendChange(context.Background(), watch.Notification{Title: "內容", ShopName: "賣場", Summary: "變動", Important: tc.summon}); err != nil {
 				t.Fatal(err)
 			}
 			mentions := got["allowed_mentions"].(map[string]any)

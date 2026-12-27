@@ -44,7 +44,7 @@ func TestNotificationContent(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.kind, func(t *testing.T) {
 			n := ev(c.kind).Notification()
-			if n.Title != "限量版海報" || n.ShopName != "範例賣場" || n.URL != url || n.ImageURL != img || n.Kind != c.kind || n.Summary != c.summary || n.Body != c.body || n.Important != c.important {
+			if n.Title != "限量版海報" || n.ShopName != "範例賣場" || n.URL != url || n.ImageURL != img || n.Kind != c.kind || n.Summary != c.summary || n.Body != c.body || n.Available != c.important {
 				t.Errorf("內容不符: %+v", n)
 			}
 		})

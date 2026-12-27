@@ -71,7 +71,7 @@ func testNotification(e ShopEvent) watch.Notification {
 	if e.Used {
 		tail += "（二手）"
 	}
-	return watch.Notification{Title: item, ShopName: shop, Summary: tail, Body: body, URL: e.ShopURL, ImageURL: e.ImageURL, Kind: e.Kind, Important: e.Kind != "soldout" && e.Kind != "removed"}
+	return watch.Notification{Title: item, ShopName: shop, Summary: tail, Body: body, URL: e.ShopURL, ImageURL: e.ImageURL, Kind: e.Kind, Available: e.Kind != "soldout" && e.Kind != "removed"}
 }
 func testMessage(e ShopEvent) string    { return message(testNotification(e)) }
 func testCard(e ShopEvent) notify.Embed { return card(testNotification(e)) }

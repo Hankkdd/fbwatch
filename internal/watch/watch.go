@@ -32,18 +32,28 @@ type Source interface {
 	MarkNotified(ctx context.Context, ids []int64) error
 }
 
-// Notification 是一則待送的通知。
+// Notification 是一則待送的變動。只講發生什麼，怎麼排版由管道決定。
 type Notification struct {
-	ID                                                  int64
-	Title, Body, URL, ImageURL, ShopName, Summary, Kind string
-	Important, Summon                                   bool
+	ID        int64
+	ShopName  string // 哪個賣場
+	Summary   string // 發生什麼，例：新上架 $560（二手）
+	Title     string // 商品名稱
+	Body      string // 補充說明，例：新上架 $560　剩 1 件
+	URL       string
+	ImageURL  string // 沒有圖片時是空字串
+	Kind      string // new | relist | price | restock | soldout | removed
+	Available bool   // 現在還買得到
+	Important bool   // 值得馬上處理，例如叫比價 bot 來看
 }
 
-// Channel 負責將通知內容送到目的地。
+// Channel 是一個通知管道。速率限制由管道自己守，各來源會同時呼叫。
 type Channel interface {
+	// Enabled 回報能不能送。不能送時通知留著不標記，之後補送。
 	Enabled() bool
-	SendChange(context.Context, Notification) error
-	SendStatus(context.Context, string) error
+	// SendChange 送一則變動。回傳錯誤代表沒送成，下一輪會再送。
+	SendChange(ctx context.Context, n Notification) error
+	// SendStatus 送一則狀態訊息，例如賣場下架、連續抓取失敗。
+	SendStatus(ctx context.Context, msg string) error
 }
 
 // Named 是登記用的來源，Name 用在日誌。
