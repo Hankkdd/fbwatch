@@ -1,6 +1,6 @@
 // Package watch 是所有輪詢來源共用的流程：跑一輪、累計失敗並告警、送出待通知的內容。
 //
-// 來源自己的抓取、資料表與訊息格式都在 internal/sources/<來源>，這裡不認得任何一個來源。
+// 來源自己的抓取、資料表與通知內容都在 internal/sources/<來源>，這裡不認得任何一個來源。
 package watch
 
 import (
@@ -11,14 +11,12 @@ import (
 	"math/rand"
 	"sync"
 	"time"
-
-	"fbwatch/internal/notify"
 )
 
 // maxPerRound 是每個來源一輪最多送幾則，剩下的留到下一輪。
 const maxPerRound = 20
 
-// roundTimeout 是一個來源跑一輪的上限。每個 HTTP 請求自帶 45 秒上限、Discord 15 秒，
+// roundTimeout 是一個來源跑一輪的上限。各個外部請求自帶時間上限，
 // 正常一輪不到一分鐘；這個上限只是保證不會有哪個呼叫讓來源永遠卡住。
 const roundTimeout = 10 * time.Minute
 
@@ -34,12 +32,28 @@ type Source interface {
 	MarkNotified(ctx context.Context, ids []int64) error
 }
 
-// Notification 是一則待送的通知。
+// Notification 是一則待送的變動。只講發生什麼，怎麼排版由管道決定。
 type Notification struct {
-	ID     int64
-	Text   string // 手機推播看到的文字
-	Card   notify.Embed
-	Summon bool // 值得叫比價 bot 來看
+	ID        int64
+	ShopName  string // 哪個賣場
+	Summary   string // 發生什麼，例：新上架 $560（二手）
+	Title     string // 商品名稱
+	Body      string // 補充說明，例：新上架 $560　剩 1 件
+	URL       string
+	ImageURL  string // 沒有圖片時是空字串
+	Kind      string // new | relist | price | restock | soldout | removed
+	Available bool   // 現在還買得到
+	Important bool   // 值得馬上處理，例如叫比價 bot 來看
+}
+
+// Channel 是一個通知管道。速率限制由管道自己守，各來源會同時呼叫。
+type Channel interface {
+	// Enabled 回報能不能送。不能送時通知留著不標記，之後補送。
+	Enabled() bool
+	// SendChange 送一則變動。回傳錯誤代表沒送成，下一輪會再送。
+	SendChange(ctx context.Context, n Notification) error
+	// SendStatus 送一則狀態訊息，例如賣場下架、連續抓取失敗。
+	SendStatus(ctx context.Context, msg string) error
 }
 
 // Named 是登記用的來源，Name 用在日誌。
@@ -50,18 +64,16 @@ type Named struct {
 
 // Watcher 跨輪保留連續失敗計數，所以整個行程只建一個。
 type Watcher struct {
-	dc        *notify.Discord
-	summonID  string
+	channel   Channel
 	sources   []Named
 	reporters []*Reporter // 跟 sources 同順序；各來源分開計數，對象編號才不會互撞
-	sending   sync.Mutex  // 各來源共用一個 webhook，輪流送才守得住它的速率限制
 }
 
-// New 建立 Watcher。summonID 是比價 bot 的 Discord 使用者 ID，空字串代表不召喚。
-func New(dc *notify.Discord, summonID string, sources ...Named) *Watcher {
-	w := &Watcher{dc: dc, summonID: summonID, sources: sources}
+// New 建立 Watcher。
+func New(channel Channel, sources ...Named) *Watcher {
+	w := &Watcher{channel: channel, sources: sources}
 	for range sources {
-		w.reporters = append(w.reporters, &Reporter{dc: dc, fails: NewFailures()})
+		w.reporters = append(w.reporters, &Reporter{channel: channel, fails: NewFailures()})
 	}
 	return w
 }
@@ -121,7 +133,7 @@ func jitter(d time.Duration) time.Duration {
 }
 
 func (w *Watcher) send(ctx context.Context, s Named) error {
-	if !w.dc.Enabled() {
+	if w.channel == nil || !w.channel.Enabled() {
 		return nil
 	}
 	pending, err := s.Pending(ctx, maxPerRound)
@@ -131,12 +143,7 @@ func (w *Watcher) send(ctx context.Context, s Named) error {
 
 	var sent []int64
 	for _, n := range pending {
-		msg, summon := n.Text, ""
-		if w.summonID != "" && n.Summon {
-			summon = w.summonID
-			msg = notify.WithMention(msg, w.summonID)
-		}
-		if err := w.post(ctx, msg, n.Card, summon); err != nil {
+		if err := w.channel.SendChange(ctx, n); err != nil {
 			log.Printf("%s通知送出失敗: %v", s.Name, err)
 			break
 		}
@@ -149,21 +156,10 @@ func (w *Watcher) send(ctx context.Context, s Named) error {
 	return s.MarkNotified(ctx, sent)
 }
 
-// post 送出一則後停一秒再放下一則，因為 Discord webhook 有速率限制。
-func (w *Watcher) post(ctx context.Context, msg string, card notify.Embed, summonID string) error {
-	w.sending.Lock()
-	defer w.sending.Unlock()
-	if err := w.dc.SendEmbedMentioning(ctx, msg, card, summonID); err != nil {
-		return err
-	}
-	time.Sleep(time.Second)
-	return nil
-}
-
 // Reporter 讓來源在抓取途中回報狀況，要告警的當下就送出。
 type Reporter struct {
-	dc    *notify.Discord
-	fails *Failures
+	channel Channel
+	fails   *Failures
 }
 
 // OK 把這個對象的連續失敗歸零。
@@ -179,10 +175,10 @@ func (r *Reporter) Fail(ctx context.Context, id string, after int, msg string) {
 // Notice 立刻送出一則訊息。送不出去只記日誌。
 func (r *Reporter) Notice(ctx context.Context, msg string) {
 	log.Print(msg)
-	if !r.dc.Enabled() {
+	if r.channel == nil || !r.channel.Enabled() {
 		return
 	}
-	if err := r.dc.Send(ctx, msg); err != nil {
+	if err := r.channel.SendStatus(ctx, msg); err != nil {
 		log.Printf("告警送出失敗: %v", err)
 	}
 }

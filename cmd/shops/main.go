@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"fbwatch/internal/notify"
+	"fbwatch/internal/notify/discord"
 	"fbwatch/internal/sources/myship"
 	"fbwatch/internal/store"
 	"fbwatch/internal/watch"
@@ -46,7 +46,7 @@ func main() {
 		log.Fatalf("migration 失敗: %v", err)
 	}
 
-	dc := notify.NewDiscord(os.Getenv("DISCORD_WEBHOOK_URL"))
+	dc := discord.New(os.Getenv("DISCORD_WEBHOOK_URL"), os.Getenv("FBWATCH_SUMMON_USER_ID"))
 	if !dc.Enabled() {
 		log.Print("未設 DISCORD_WEBHOOK_URL，不會送出通知")
 	}
@@ -54,7 +54,7 @@ func main() {
 	sources := []watch.Named{
 		{Name: "賣貨便", Source: myship.New(st)},
 	}
-	w := watch.New(dc, os.Getenv("FBWATCH_SUMMON_USER_ID"), sources...)
+	w := watch.New(dc, sources...)
 
 	for _, s := range sources {
 		log.Printf("%s輪詢間隔約 %s", s.Name, *interval)

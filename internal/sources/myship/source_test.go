@@ -24,8 +24,8 @@ func TestSourceContract(t *testing.T) {
 	src.fetcher.HTTP = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}, nil
 	})}
-	// 沒有 Discord，跑一輪就只抓不送
-	w := watch.New(nil, "", watch.Named{Name: "賣貨便", Source: src})
+	// 沒有通知管道，跑一輪就只抓不送
+	w := watch.New(nil, watch.Named{Name: "賣貨便", Source: src})
 	fetch := func() {
 		t.Helper()
 		if err := w.Run(ctx); err != nil {
