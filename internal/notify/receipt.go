@@ -33,7 +33,7 @@ func (d *Discord) SendMentioningWithReceipt(ctx context.Context, content, userID
 	query := endpoint.Query()
 	query.Set("wait", "true")
 	endpoint.RawQuery = query.Encode()
-	body, err := json.Marshal(map[string]any{"content": content, "allowed_mentions": allowedMentions(userID)})
+	body, err := json.Marshal(map[string]any{"content": content, "allowed_mentions": AllowedMentions(userID)})
 	if err != nil {
 		return receipt, fmt.Errorf("encode Discord notification: %w", err)
 	}

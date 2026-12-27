@@ -2,7 +2,6 @@ package discord
 
 import (
 	"encoding/json"
-	"fbwatch/internal/notify"
 	"fbwatch/internal/watch"
 	"fmt"
 	"strings"
@@ -73,8 +72,8 @@ func testNotification(e ShopEvent) watch.Notification {
 	}
 	return watch.Notification{Title: item, ShopName: shop, Summary: tail, Body: body, URL: e.ShopURL, ImageURL: e.ImageURL, Kind: e.Kind, Available: e.Kind != "soldout" && e.Kind != "removed"}
 }
-func testMessage(e ShopEvent) string    { return message(testNotification(e)) }
-func testCard(e ShopEvent) notify.Embed { return card(testNotification(e)) }
+func testMessage(e ShopEvent) string { return message(testNotification(e)) }
+func testCard(e ShopEvent) embed     { return card(testNotification(e)) }
 
 // 推播文字要能在通知列上直接判斷，所以稱呼與商品名稱都得在。
 // 分兩行是因為三段擠一行時商品名稱夾在中間，手機寬度下會亂折行。

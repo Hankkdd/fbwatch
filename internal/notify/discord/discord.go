@@ -48,11 +48,32 @@ func (c *Channel) SendChange(ctx context.Context, n watch.Notification) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.dc.SendEmbedMentioning(ctx, msg, card(n), id); err != nil {
+	// content 仍然要給：手機推播顯示的是 content，只有卡片的訊息推播出來會是空的一條。
+	payload := map[string]any{"content": msg, "embeds": []embed{card(n)}, "allowed_mentions": notify.AllowedMentions(id)}
+	if err := c.dc.Post(ctx, payload); err != nil {
 		return err
 	}
 	time.Sleep(time.Second)
 	return nil
+}
+
+// embed 是 Discord 的卡片訊息，只留我們用得到的欄位。
+type embed struct {
+	Title       string       `json:"title,omitempty"`
+	URL         string       `json:"url,omitempty"`
+	Description string       `json:"description,omitempty"`
+	Color       int          `json:"color,omitempty"`
+	Author      *embedAuthor `json:"author,omitempty"`
+	Image       *embedImage  `json:"image,omitempty"`
+	Thumbnail   *embedImage  `json:"thumbnail,omitempty"`
+}
+
+type embedAuthor struct {
+	Name string `json:"name"`
+}
+
+type embedImage struct {
+	URL string `json:"url"`
 }
 
 // message 是卡片上方那段文字，也是手機推播看到的。
@@ -74,17 +95,17 @@ func message(n watch.Notification) string {
 //
 // 還買得到的用大圖（看得清楚才決定要不要搶），已經沒了的用小圖
 // （那只是「有人買走了」的動態，不值得佔滿整個頻道）。
-func card(n watch.Notification) notify.Embed {
+func card(n watch.Notification) embed {
 	color, ok := colors[n.Kind]
 	if !ok {
 		color = colorFallback
 	}
-	e := notify.Embed{Title: n.Title, URL: n.URL, Description: n.Body, Color: color, Author: &notify.EmbedAuthor{Name: n.ShopName}}
+	e := embed{Title: n.Title, URL: n.URL, Description: n.Body, Color: color, Author: &embedAuthor{Name: n.ShopName}}
 	if n.ImageURL != "" {
 		if n.Available {
-			e.Image = &notify.EmbedImage{URL: n.ImageURL}
+			e.Image = &embedImage{URL: n.ImageURL}
 		} else {
-			e.Thumbnail = &notify.EmbedImage{URL: n.ImageURL}
+			e.Thumbnail = &embedImage{URL: n.ImageURL}
 		}
 	}
 	return e

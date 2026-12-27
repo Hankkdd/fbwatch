@@ -27,25 +27,6 @@ func NewDiscord(webhookURL string) *Discord {
 // 它不該因為通知管道沒設好就 panic。
 func (d *Discord) Enabled() bool { return d != nil && d.WebhookURL != "" }
 
-// Embed 是 Discord 的卡片訊息，只留我們用得到的欄位。
-type Embed struct {
-	Title       string       `json:"title,omitempty"`
-	URL         string       `json:"url,omitempty"`
-	Description string       `json:"description,omitempty"`
-	Color       int          `json:"color,omitempty"`
-	Author      *EmbedAuthor `json:"author,omitempty"`
-	Image       *EmbedImage  `json:"image,omitempty"`
-	Thumbnail   *EmbedImage  `json:"thumbnail,omitempty"`
-}
-
-type EmbedAuthor struct {
-	Name string `json:"name"`
-}
-
-type EmbedImage struct {
-	URL string `json:"url"`
-}
-
 // Send 送出一則純文字訊息。FB 貼文走這條，內文原封不動。
 func (d *Discord) Send(ctx context.Context, content string) error {
 	return d.SendMentioning(ctx, content, "")
@@ -54,24 +35,15 @@ func (d *Discord) Send(ctx context.Context, content string) error {
 // SendMentioning 和 Send 一樣，但允許 content 裡的 <@userID> 真的通知到那個人。
 // 用來tag 比價 bot 出來看這則貼文；userID 為空就誰都不通知。
 func (d *Discord) SendMentioning(ctx context.Context, content, userID string) error {
-	return d.post(ctx, map[string]any{"content": content, "allowed_mentions": allowedMentions(userID)})
+	return d.Post(ctx, map[string]any{"content": content, "allowed_mentions": AllowedMentions(userID)})
 }
 
-// SendEmbedMentioning 送出一則帶卡片的訊息，通知規則同 SendMentioning。
-//
-// content 仍然要給：手機推播顯示的是 content，只有 embed 的訊息推播出來會是空的一條。
-func (d *Discord) SendEmbedMentioning(ctx context.Context, content string, e Embed, userID string) error {
-	return d.post(ctx, map[string]any{
-		"content": content, "embeds": []Embed{e}, "allowed_mentions": allowedMentions(userID),
-	})
-}
-
-// allowedMentions 明確列出誰可以被通知。
+// AllowedMentions 明確列出誰可以被通知。
 //
 // 不給的話 Discord 會照 content 解析：貼文內文裡寫了 @everyone、@here 或
 // <@某人>，webhook 就會真的通知全伺服器或那個人。貼文是任何人都能寫的，
 // 所以預設一個都不通知，只放行我們自己加上去的那一個。
-func allowedMentions(userID string) map[string]any {
+func AllowedMentions(userID string) map[string]any {
 	am := map[string]any{"parse": []string{}}
 	if userID != "" {
 		am["users"] = []string{userID}
@@ -79,7 +51,8 @@ func allowedMentions(userID string) map[string]any {
 	return am
 }
 
-func (d *Discord) post(ctx context.Context, payload map[string]any) error {
+// Post 送出一個 webhook 請求，內容由呼叫端組好。
+func (d *Discord) Post(ctx context.Context, payload map[string]any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
