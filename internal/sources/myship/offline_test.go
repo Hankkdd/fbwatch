@@ -2,18 +2,15 @@ package myship
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"fbwatch/internal/keyword"
-	"fbwatch/internal/notify"
 	"fbwatch/internal/watch"
 )
 
@@ -80,6 +77,13 @@ type harness struct {
 	sent    []string
 }
 
+func (h *harness) Enabled() bool                                            { return true }
+func (h *harness) SendChange(_ context.Context, _ watch.Notification) error { return nil }
+func (h *harness) SendStatus(_ context.Context, msg string) error {
+	h.sent = append(h.sent, msg)
+	return nil
+}
+
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{
@@ -87,18 +91,9 @@ func newHarness(t *testing.T) *harness {
 		st:    &fakeStore{shop: Shop{ID: "GMTEST", Name: "測試賣場"}, enabled: true},
 		clock: time.Date(2026, 12, 18, 2, 53, 0, 0, time.UTC),
 	}
-	discord := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		var m struct{ Content string }
-		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
-			t.Errorf("Discord 收到的不是 JSON: %v", err)
-		}
-		h.sent = append(h.sent, m.Content)
-		rw.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(discord.Close)
 
 	src := newSource(h.st)
-	h.w = watch.New(notify.NewDiscord(discord.URL), "", watch.Named{Name: "賣貨便", Source: src})
+	h.w = watch.New(h, watch.Named{Name: "賣貨便", Source: src})
 	src.now = func() time.Time { return h.clock }
 	src.fetcher.HTTP = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 		h.fetches++

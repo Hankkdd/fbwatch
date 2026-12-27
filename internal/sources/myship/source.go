@@ -227,10 +227,10 @@ func (s *Source) Pending(ctx context.Context, limit int) ([]watch.Notification, 
 			ImageURL: ImageURL(e.ShopID, e.Image),
 			Used:     ConditionLabel(e.Status) == "二手",
 		}
-		out = append(out, watch.Notification{
-			ID: e.ID, Text: ShopEventMessage(ev), Card: ShopEventEmbed(ev),
-			Summon: ev.Summonable() && keyword.Summons(rules, e.Name),
-		})
+		n := ev.Notification()
+		n.ID = e.ID
+		n.Summon = ev.Summonable() && keyword.Summons(rules, e.Name)
+		out = append(out, n)
 	}
 	return out, nil
 }

@@ -60,3 +60,9 @@ export FBWATCH_TEST_DSN="postgres://fbwatch:fbwatch@$(docker port "$name" 5432)/
 go test -count=1 ./...
 docker stop "$name"
 ```
+
+## 先讀哪些檔案
+
+| 工作 | 檔案 |
+|---|---|
+| 換或改通知管道 | `internal/watch/watch.go`、`internal/notify/discord/discord.go`、`cmd/shops/main.go` |

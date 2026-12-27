@@ -40,8 +40,8 @@ func Run(t *testing.T, src watch.Source) {
 			t.Errorf("識別碼 %d 重複", n.ID)
 		}
 		seen[n.ID] = true
-		if n.Text == "" {
-			t.Errorf("識別碼 %d 沒有文字，手機推播會是空的", n.ID)
+		if n.Title == "" {
+			t.Errorf("識別碼 %d 沒有標題", n.ID)
 		}
 	}
 	if got := pending(1); !reflect.DeepEqual(got, all[:1]) {
