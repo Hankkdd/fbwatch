@@ -1,0 +1,20 @@
+# 已經接受的技術債，一行一個。修掉了就刪掉那行。
+# 新增一行要在 PR 說明原因。
+cmd/collect/main.go:502:6: Function 'sendPending' has too many statements (75 > 50) (funlen)
+cmd/dumpdom/main.go:45:6: Function 'main' has too many statements (60 > 50) (funlen)
+cmd/repairlinks/main.go:26:6: Function 'main' has too many statements (84 > 50) (funlen)
+internal/parse/permalink.go:33:6: Function 'embeddedPermalinks' has too many statements (53 > 50) (funlen)
+internal/sources/myship/store.go:72:21: Function 'SyncShopItems' is too long (85 > 80) (funlen)
+cmd/collect/main.go:33:1: cyclomatic complexity 32 of func `main` is high (> 30) (gocyclo)
+internal/sources/myship/store.go: 檔案有 321 行 (> 300)
+internal/parse/parse.go: 檔案有 354 行 (> 300)
+internal/store/store.go: 檔案有 558 行 (> 300)
+cmd/collect/main.go: 檔案有 783 行 (> 300)
+module github.com/go-rod/rod
+module github.com/jackc/pgx/v5
+module github.com/minio/minio-go/v7
+module github.com/modelcontextprotocol/go-sdk
+module github.com/ysmood/gson
+module go.yaml.in/yaml/v3
+module golang.org/x/image
+module golang.org/x/net
