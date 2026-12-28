@@ -24,3 +24,7 @@ steps:
     run: go test -count=1 -v ./...
     forbid: '^\s*--- SKIP'
     show: '--- FAIL|_test\.go:\d+:|^FAIL|^panic:'
+  # 重複、過長、過複雜的程式、超過 300 行的檔案和新的直接依賴。只准變好。
+  - name: 技術債
+    run: sh scripts/debt.sh
+    baseline: scripts/debt.baseline
