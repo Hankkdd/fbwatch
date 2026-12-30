@@ -140,7 +140,7 @@ func TestToTWDCrossRate(t *testing.T) {
 }
 
 func TestFormatMarketEmpty(t *testing.T) {
-	if out := formatMarket([]string{"x"}, 120, nil, nil); !strings.Contains(out, "沒有找到") {
+	if out := formatMarket([]string{"x"}, 120, time.Now(), coverage{}, nil, nil); !strings.Contains(out, "沒有找到") {
 		t.Errorf("沒結果要說沒找到：%s", out)
 	}
 }
