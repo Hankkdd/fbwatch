@@ -123,6 +123,10 @@ func TestMarketReportsConnectionLostMidRead(t *testing.T) {
 		oids: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.TextOID, pgtype.TimestamptzOID},
 		row:  []string{"測試賣場", "死翼騎士", "1600", "", "2026-01-02 03:04:05+00"},
 	}
+	cov := fakeResult{
+		oids: []uint32{pgtype.TimestamptzOID, pgtype.TimestamptzOID},
+		row:  []string{"2026-01-02 03:04:05+00", "2026-01-02 03:04:05+00"},
+	}
 	cut := func(r fakeResult) fakeResult { r.cut = true; return r }
 
 	for _, c := range []struct {
@@ -130,7 +134,7 @@ func TestMarketReportsConnectionLostMidRead(t *testing.T) {
 		results []fakeResult
 		wantErr bool
 	}{
-		{"完整讀完", []fakeResult{posts, items}, false},
+		{"完整讀完", []fakeResult{posts, items, cov}, false},
 		{"貼文讀到一半斷線", []fakeResult{cut(posts), items}, true},
 		{"賣場讀到一半斷線", []fakeResult{posts, cut(items)}, true},
 	} {

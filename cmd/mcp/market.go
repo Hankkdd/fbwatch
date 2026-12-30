@@ -132,14 +132,44 @@ func (t *tools) market(ctx context.Context, _ *mcp.CallToolRequest, in marketIn)
 		return nil, nil, err
 	}
 
-	return textResult(formatMarket(in.Keywords, days, posts, items)), nil, nil
+	var cov coverage
+	if err := t.db.QueryRow(ctx, `
+		SELECT (SELECT min(first_seen) FROM listings), (SELECT min(first_seen) FROM shop_items)`).
+		Scan(&cov.Posts, &cov.Items); err != nil {
+		return nil, nil, err
+	}
+
+	return textResult(formatMarket(in.Keywords, days, time.Now(), cov, posts, items)), nil, nil
 }
 
-func formatMarket(keywords []string, days int, posts []marketPost, items []marketItem) string {
+// coverage 是兩種資料各自最早收錄的時間，nil 表示還沒收過。
+type coverage struct {
+	Posts, Items *time.Time
+}
+
+// note 寫明資料實際從哪天開始。不寫的話，模型會把「查 365 天沒看到」講成「近一年無行情」，
+// 但那段時間根本還沒開始收。
+func (c coverage) note(days int, now time.Time) string {
+	line := func(what string, since *time.Time) string {
+		if since == nil {
+			return what + "還沒有任何資料，查不到不代表沒有行情。\n"
+		}
+		s := fmt.Sprintf("%s從 %s 開始收錄", what, since.In(taipei).Format("2006-01-02"))
+		if since.After(now.AddDate(0, 0, -days)) {
+			s += fmt.Sprintf("，實際只涵蓋約 %d 天，不到要求的 %d 天；更早的行情沒有資料，不能說成「近 %d 天沒有」",
+				int(now.Sub(*since).Hours()/24), days, days)
+		}
+		return s + "。\n"
+	}
+	return "資料涵蓋範圍：\n- " + line("FB 社團貼文", c.Posts) + "- " + line("賣貨便賣場", c.Items)
+}
+
+func formatMarket(keywords []string, days int, now time.Time, cov coverage, posts []marketPost, items []marketItem) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "fbwatch 近 %d 天的行情，關鍵字：%s\n", days, strings.Join(keywords, "、"))
+	fmt.Fprintf(&b, "fbwatch 查詢近 %d 天的行情，關鍵字：%s\n", days, strings.Join(keywords, "、"))
+	b.WriteString(cov.note(days, now))
 	if len(posts) == 0 && len(items) == 0 {
-		b.WriteString("沒有找到。可以換個寫法（中文俗名、英文名、縮寫）再查一次。\n")
+		b.WriteString("在上述涵蓋範圍內沒有找到。可以換個寫法（中文俗名、英文名、縮寫）再查一次。\n")
 		return b.String()
 	}
 	b.WriteString("注意：FB 標價是賣家填的單一欄位，目錄文常是總價或其中一項的價格，要對照標題與內文判斷是不是同一件、幾隻、新舊。\n")

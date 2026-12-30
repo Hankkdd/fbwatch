@@ -182,7 +182,7 @@ The bot is a separate project; fbwatch only provides this interface.
 | `listing` | post URL or id | title, price, body, location, seller, 4 photos (up to 8) |
 | `comments` | post URL or id | comment thread, with the seller's own replies marked |
 | `shop` | storefront id | live item list |
-| `market` | keywords | ~120 days of asking prices across groups and storefronts |
+| `market` | keywords | asking prices across groups and storefronts, 120 days by default, with the date each source's data actually starts |
 | `fx` | currency | mid-market rate to TWD, cached |
 | `video` | YouTube URL, optional `offset` (default 0) | transcript page, `has_more`, `next_offset`, `total_chars` |
 
