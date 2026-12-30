@@ -10,45 +10,40 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// 影片逐字稿交給 Agent Hub 抓：它已經有 yt-dlp（先用字幕）與 Whisper（沒字幕時聽寫）。
-// 任務用 transcriptOnly 開，Hub 抓完就停，不另外叫模型寫摘要；逐字稿由比價 bot 自己讀。
+// 影片逐字稿交給 WatchMe 抓：有字幕用字幕，沒有就語音辨識。
+// 用 transcriptOnly 送，不另外叫模型寫總結；逐字稿由比價 bot 自己讀。
+// 同一支影片 WatchMe 只留一筆，重送會拿到上次的結果，所以這裡不用記。
 //
 // 安全邊界：
-//   - Hub 的 token 能部署、能透過 Devices 在機器上跑指令，所以只放在這個服務，
-//     模型碰不到；模型能做的只有「給一個 YouTube 網址」
-//   - 網址限 YouTube。Hub 會拿網址去跑 yt-dlp，任意網址等於讓模型指定 Hub 去連哪裡；
-//     Google Drive 也不收，那會用到 hank 連結的 Google 帳號
-type hubClient struct {
+//   - token 只放在這個服務，模型碰不到；模型能做的只有「給一個 YouTube 網址」
+//   - 網址限 YouTube，而且由這裡重新組，模型不能指定 WatchMe 去連哪裡
+type watchClient struct {
 	base, token string
 	client      *http.Client
-
-	mu    sync.Mutex
-	tasks map[string]string // 影片代號 → Hub 任務 ID，同一支影片不重開任務
 	// waitFor 是一次呼叫最多等多久。OpenClaw 的 MCP 呼叫 60 秒就逾時，逾時的話模型只看到
 	// 錯誤、不知道還在跑，所以一定要在那之前回「還在抓」和進度。
 	waitFor time.Duration
 	poll    time.Duration
 }
 
-func newHubClient(base, token string) *hubClient {
-	return &hubClient{
+func newWatchClient(base, token string) *watchClient {
+	return &watchClient{
 		base: strings.TrimRight(base, "/"), token: token,
-		client: &http.Client{Timeout: 30 * time.Second},
-		tasks:  map[string]string{}, waitFor: 45 * time.Second, poll: 3 * time.Second,
+		client:  &http.Client{Timeout: 30 * time.Second},
+		waitFor: 45 * time.Second, poll: 3 * time.Second,
 	}
 }
 
 var reYouTubeID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 // youtubeID 從網址取出影片代號，不是 YouTube 就回空字串。
-// 回傳的是代號而不是原網址：交給 Hub 的網址由這裡重新組，模型塞的其他參數都不會帶過去。
+// 回傳的是代號而不是原網址：交給 WatchMe 的網址由這裡重新組，模型塞的其他參數都不會帶過去。
 func youtubeID(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
@@ -76,87 +71,78 @@ func youtubeID(raw string) string {
 	return id
 }
 
-type hubTask struct {
-	ID       string  `json:"id"`
-	Title    string  `json:"title"`
-	Status   string  `json:"status"`
-	Activity *string `json:"activity"`
+type watchVideo struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Transcript struct {
+		Status   string `json:"status"` // queued、running、done、failed
+		Progress string `json:"progress"`
+		Error    struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	} `json:"transcript"`
 }
 
-func (h *hubClient) do(ctx context.Context, method, path string, body any) (*http.Response, error) {
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		r = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, h.base+path, r)
+const maxTranscriptBytes = 4 << 20
+
+func (c *watchClient) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+h.token)
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return h.client.Do(req)
-}
-
-func (h *hubClient) getJSON(ctx context.Context, method, path string, body, out any) error {
-	resp, err := h.do(ctx, method, path, body)
+	resp, err := c.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return fmt.Errorf("Agent Hub 回 HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
-}
-
-// task 回傳這支影片的 Hub 任務，沒有就開一個。
-func (h *hubClient) task(ctx context.Context, id string) (hubTask, error) {
-	h.mu.Lock()
-	taskID := h.tasks[id]
-	h.mu.Unlock()
-	var t hubTask
-	if taskID != "" {
-		if err := h.getJSON(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(taskID), nil, &t); err == nil {
-			// 失敗的任務不沿用，重開一個（可能是網路暫時出錯）
-			if t.Status != "failed" {
-				return t, nil
-			}
-		}
-	}
-	watch := "https://www.youtube.com/watch?v=" + id
-	in := map[string]any{"title": watch, "workflow": "video", "message": watch, "transcriptOnly": true}
-	if err := h.getJSON(ctx, http.MethodPost, "/api/tasks", in, &t); err != nil {
-		return t, err
-	}
-	h.mu.Lock()
-	h.tasks[id] = t.ID
-	h.mu.Unlock()
-	return t, nil
-}
-
-func (h *hubClient) transcript(ctx context.Context, taskID string) (string, error) {
-	resp, err := h.do(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(taskID)+"/transcript", nil)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTranscriptBytes+1))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Agent Hub 回 HTTP %d", resp.StatusCode)
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(b, &e) // 不是 JSON 就只回狀態碼
+		return nil, fmt.Errorf("WatchMe 回 HTTP %d：%s", resp.StatusCode, e.Error.Message)
 	}
-	const maxBytes = 4 << 20
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if len(b) > maxTranscriptBytes {
+		return nil, fmt.Errorf("WatchMe 的回應超過 %d bytes，無法完整讀取", maxTranscriptBytes)
+	}
+	return b, nil
+}
+
+func (c *watchClient) video(ctx context.Context, method, path string, body []byte) (v watchVideo, err error) {
+	b, err := c.do(ctx, method, path, body)
+	if err != nil {
+		return v, err
+	}
+	return v, json.Unmarshal(b, &v)
+}
+
+// submit 送出影片。做過就回上次的結果，失敗過會重做。
+func (c *watchClient) submit(ctx context.Context, link string) (watchVideo, error) {
+	body, err := json.Marshal(map[string]any{"url": link, "transcriptOnly": true})
+	if err != nil {
+		return watchVideo{}, err
+	}
+	return c.video(ctx, http.MethodPost, "/v1/videos", body)
+}
+
+func (c *watchClient) get(ctx context.Context, id string) (watchVideo, error) {
+	return c.video(ctx, http.MethodGet, "/v1/videos/"+url.PathEscape(id), nil)
+}
+
+func (c *watchClient) transcript(ctx context.Context, id string) (string, error) {
+	b, err := c.do(ctx, http.MethodGet, "/v1/videos/"+url.PathEscape(id)+"/transcript", nil)
 	if err != nil {
 		return "", err
-	}
-	if len(b) > maxBytes {
-		return "", fmt.Errorf("逐字稿超過 %d bytes，無法完整讀取", maxBytes)
 	}
 	if !utf8.Valid(b) {
 		return "", fmt.Errorf("逐字稿不是有效的 UTF-8")
@@ -181,42 +167,43 @@ func (t *tools) video(ctx context.Context, _ *mcp.CallToolRequest, in videoIn) (
 	if id == "" {
 		return textResult("只收 YouTube 影片網址（youtube.com/watch?v=…、youtu.be/…、shorts）。"), nil, nil
 	}
-	deadline := time.Now().Add(t.hub.waitFor)
-	task, err := t.hub.task(ctx, id)
+	link := "https://www.youtube.com/watch?v=" + id
+	deadline := time.Now().Add(t.watch.waitFor)
+	v, err := t.watch.submit(ctx, link)
 	if err != nil {
-		return textResult("Agent Hub 暫時開不了影片任務：" + err.Error()), nil, nil
+		return textResult("WatchMe 暫時收不了影片：" + err.Error()), nil, nil
 	}
-	for task.Status == "running" || task.Status == "idle" && task.Activity == nil {
+	for v.Transcript.Status == "queued" || v.Transcript.Status == "running" {
 		if time.Now().After(deadline) {
 			progress := ""
-			if task.Activity != nil {
-				progress = "目前進度：" + *task.Activity + "。"
+			if v.Transcript.Progress != "" {
+				progress = "目前進度：" + v.Transcript.Progress + "。"
 			}
 			return textResult("逐字稿還在抓，沒有失敗。" + progress +
-				"沒有字幕的影片要用 Whisper 聽寫，大約是影片長度的一半時間。" +
+				"沒有字幕的影片要語音辨識，影片越長等越久。" +
 				"現在就用同一個網址再呼叫一次（會接著等，不會重抓）。"), nil, nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
-		case <-time.After(t.hub.poll):
+		case <-time.After(t.watch.poll):
 		}
-		if err := t.hub.getJSON(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(task.ID), nil, &task); err != nil {
-			return textResult("查不到 Agent Hub 任務狀態：" + err.Error()), nil, nil
+		if v, err = t.watch.get(ctx, v.ID); err != nil {
+			return textResult("查不到影片的處理狀態：" + err.Error()), nil, nil
 		}
 	}
-	if task.Status == "failed" {
-		reason := "原因不明"
-		if task.Activity != nil {
-			reason = *task.Activity
+	if v.Transcript.Status != "done" {
+		reason := v.Transcript.Error.Message
+		if reason == "" {
+			reason = "原因不明"
 		}
 		return textResult("抓不到逐字稿：" + reason), nil, nil
 	}
-	text, err := t.hub.transcript(ctx, task.ID)
+	text, err := t.watch.transcript(ctx, v.ID)
 	if err != nil {
 		return textResult("逐字稿讀取失敗：" + err.Error()), nil, nil
 	}
-	out, err := formatTranscript(task.Title, "https://www.youtube.com/watch?v="+id, text, in.Offset)
+	out, err := formatTranscript(v.Title, link, text, in.Offset)
 	if err != nil {
 		return textResult("逐字稿分頁讀取失敗：" + err.Error()), nil, nil
 	}

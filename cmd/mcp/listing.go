@@ -22,7 +22,7 @@ type tools struct {
 	images *blob.Store
 	shops  *myship.Fetcher
 	fxc    *fxCache
-	hub    *hubClient
+	watch  *watchClient
 	cmts   *commentsClient
 	links  *linkResolver
 }

@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -114,35 +112,17 @@ func TestTranscriptPageValidatesOffsetsAndBoundsTitle(t *testing.T) {
 	if p.hasMore || p.body != "" || p.next != 3 {
 		t.Fatal("offset at EOF should return an empty final page")
 	}
-	// Invalid input is rejected before any attempt to contact Hub.
+	// Invalid input is rejected before any attempt to contact WatchMe.
 	res, _, err := (&tools{}).video(context.Background(), nil, videoIn{URL: "https://youtu.be/dQw4w9WgXcQ", Offset: -1})
 	if err != nil || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "offset") {
 		t.Fatalf("negative offset: result=%v err=%v", res, err)
 	}
 }
 
-func TestVideoPaginationReusesCompletedHubTask(t *testing.T) {
+func TestVideoPaginationReadsWholeTranscript(t *testing.T) {
 	source := strings.Repeat("[45:18] 千子與後半段😀\n\n", 5_000) + "[1:13:00] end"
-	created := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer hub-token" {
-			t.Error("missing Hub authorization")
-		}
-		switch {
-		case r.URL.Path == "/api/tasks" && r.Method == http.MethodPost:
-			created++
-			fmt.Fprint(w, `{"id":"t1","title":"Video","status":"idle","activity":"Transcript ready"}`)
-		case r.URL.Path == "/api/tasks/t1":
-			fmt.Fprint(w, `{"id":"t1","title":"Video","status":"idle","activity":"Transcript ready"}`)
-		case r.URL.Path == "/api/tasks/t1/transcript":
-			fmt.Fprint(w, source)
-		default:
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	tl := &tools{hub: newHubClient(srv.URL, "hub-token")}
+	srv := fakeWatchMe(t, 0, videoDone, source)
+	tl := &tools{watch: newWatchClient(srv.URL, "wm-token")}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -180,8 +160,8 @@ func TestVideoPaginationReusesCompletedHubTask(t *testing.T) {
 		}
 		offset = p.next
 	}
-	if rebuilt.String() != source || created != 1 {
-		t.Fatalf("expected complete source and one Hub task; got %d tasks", created)
+	if rebuilt.String() != source {
+		t.Fatal("pagination lost, duplicated or changed source text")
 	}
 	res, _, err := tl.video(context.Background(), nil, videoIn{URL: "https://youtu.be/dQw4w9WgXcQ", Offset: utf8.RuneCountInString(source) + 1})
 	if err != nil || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "分頁讀取失敗") {
@@ -189,17 +169,15 @@ func TestVideoPaginationReusesCompletedHubTask(t *testing.T) {
 	}
 }
 
-func TestHubTranscriptRejectsIncompleteInput(t *testing.T) {
+func TestTranscriptRejectsIncompleteInput(t *testing.T) {
 	for name, source := range map[string]string{
-		"over byte limit": strings.Repeat("x", (4<<20)+1),
+		"over byte limit": strings.Repeat("x", maxTranscriptBytes+1),
 		"invalid UTF-8":   "[0:00] x\xff",
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprint(w, source)
-			}))
-			defer srv.Close()
-			if text, err := newHubClient(srv.URL, "hub-token").transcript(context.Background(), "t1"); err == nil || text != "" {
+			srv := fakeWatchMe(t, 0, videoDone, source)
+			text, err := newWatchClient(srv.URL, "wm-token").transcript(context.Background(), "youtube-dQw4w9WgXcQ")
+			if err == nil || text != "" {
 				t.Fatalf("incomplete transcript must fail explicitly: len=%d err=%v", len(text), err)
 			}
 		})
