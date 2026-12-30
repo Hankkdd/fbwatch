@@ -189,9 +189,10 @@ services:
       MINIO_PASSWORD: ${MINIO_PASSWORD}
       MINIO_BUCKET: ${MINIO_BUCKET:-listing-images}
       # 選填：有設才提供影片逐字稿工具
-      AGENT_HUB_URL: ${AGENT_HUB_URL:-}
-      AGENT_HUB_TOKEN: ${AGENT_HUB_TOKEN:-}
+      WATCHME_URL: ${WATCHME_URL:-}
+      WATCHME_TOKEN: ${WATCHME_TOKEN:-}
       TZ: Asia/Taipei
+    extra_hosts: ["host.docker.internal:host-gateway"]
     networks:
       default:
       bot:

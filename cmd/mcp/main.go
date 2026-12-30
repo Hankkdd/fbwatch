@@ -10,7 +10,7 @@
 //   - 行情工具只查本地資料庫；關鍵字的萬用字元會跳脫
 //   - 匯率工具只連固定的匯率來源，模型只能選幣別
 //   - 留言工具只傳資料庫查得到的貼文 ID 給 collector，網址由 collector 自己查
-//   - 影片工具只收 YouTube 網址，交給 Agent Hub 抓逐字稿；Hub 的 token 不會交給模型
+//   - 影片工具只收 YouTube 網址，交給 WatchMe 抓逐字稿；它的 token 不會交給模型
 //   - 呼叫端（模型）給的永遠只是「代號」，不是可以任意指定的網址
 package main
 
@@ -86,9 +86,9 @@ func main() {
 		Annotations: &mcp.ToolAnnotations{Title: "讀貼文留言", ReadOnlyHint: true, OpenWorldHint: &yes},
 	}, t.comments)
 
-	// 影片工具要 Agent Hub。沒設就不提供，其他工具照常運作。
-	if base, token := os.Getenv("AGENT_HUB_URL"), os.Getenv("AGENT_HUB_TOKEN"); base != "" && token != "" {
-		t.hub = newHubClient(base, token)
+	// 影片工具要 WatchMe。沒設就不提供，其他工具照常運作。
+	if base, token := os.Getenv("WATCHME_URL"), os.Getenv("WATCHME_TOKEN"); base != "" && token != "" {
+		t.watch = newWatchClient(base, token)
 		mcp.AddTool(server, &mcp.Tool{
 			Name: "video",
 			Description: "分頁讀 YouTube 影片的逐字稿（有字幕用字幕，沒有就語音辨識）。給影片網址和 offset（預設 0），回傳標題、帶時間標記的逐字稿及 has_more、next_offset。" +

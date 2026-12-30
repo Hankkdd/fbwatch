@@ -40,5 +40,5 @@ deployment:
   method: "在 ~/worktrees/fbwatch-deploy 切到 origin/main，跑 docker compose -p fbwatch --env-file ~/fb-group-watch/.env -f compose.yaml build <元件>，再跑 docker compose -p fbwatch --env-file ~/fb-group-watch/.env -f compose.yaml --project-directory ~/fb-group-watch up -d --no-deps --no-build <元件>"
 verify:
   ci: "GitHub Actions ci.yml：gofmt、go vet、golangci-lint、go build、go test；本機 cta check"
-# mcp 設了 AGENT_HUB_URL 時會連 Agent Hub。
-dependencies: ["systemd:agent-hub-prod"]
+# mcp 設了 WATCHME_URL 時會連 WatchMe。
+dependencies: ["systemd:watchme"]

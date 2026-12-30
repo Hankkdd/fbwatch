@@ -215,88 +215,95 @@ func TestYouTubeID(t *testing.T) {
 	}
 }
 
-// fakeHub 模擬 Agent Hub：任務開出來先是 running，查第 n 次之後變 idle 或 failed。
-func fakeHub(t *testing.T, readyAfter int, fail bool) (*httptest.Server, *int) {
-	var created int
+const (
+	videoQueued  = `{"id":"youtube-dQw4w9WgXcQ","title":null,"transcript":{"status":"queued","progress":null,"error":null}}`
+	videoRunning = `{"id":"youtube-dQw4w9WgXcQ","title":"x","transcript":{"status":"running","progress":"辨識語音 40%","error":null}}`
+	videoFailed  = `{"id":"youtube-dQw4w9WgXcQ","title":"x","transcript":{"status":"failed","progress":null,"error":{"code":"video_unavailable","message":"影片不存在、不公開，或在這裡看不到。"}}}`
+	videoDone    = `{"id":"youtube-dQw4w9WgXcQ","title":"Painting Rubrics","transcript":{"status":"done","progress":null,"error":null}}`
+)
+
+// fakeWatchMe 模擬 WatchMe：送出後先排隊，查第 readyAfter 次之後變成 final；做完再送會直接回結果。
+func fakeWatchMe(t *testing.T, readyAfter int, final, transcript string) *httptest.Server {
 	polls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer hub-token" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if r.Header.Get("Authorization") != "Bearer wm-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"缺少 token，或 token 不正確。"}}`)
 			return
 		}
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks":
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/videos":
 			var in map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-				t.Errorf("decode create body: %v", err)
+				t.Errorf("decode body: %v", err)
 			}
-			if in["transcriptOnly"] != true || in["workflow"] != "video" || in["message"] != "https://www.youtube.com/watch?v=dQw4w9WgXcQ" {
-				t.Errorf("create body = %v", in)
+			// WatchMe 會拒絕多餘的欄位
+			if len(in) != 2 || in["transcriptOnly"] != true || in["url"] != "https://www.youtube.com/watch?v=dQw4w9WgXcQ" {
+				t.Errorf("submit body = %v", in)
 			}
-			created++
-			fmt.Fprint(w, `{"id":"t1","title":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","status":"running","activity":"Fetching the transcript"}`)
-		case r.URL.Path == "/api/tasks/t1":
-			polls++
-			switch {
-			case polls < readyAfter:
-				fmt.Fprint(w, `{"id":"t1","title":"x","status":"running","activity":"Transcribing"}`)
-			case fail:
-				fmt.Fprint(w, `{"id":"t1","title":"x","status":"failed","activity":"could not get a transcript: private video"}`)
-			default:
-				fmt.Fprint(w, `{"id":"t1","title":"Painting Rubrics","status":"idle","activity":"Transcript ready"}`)
+			if polls >= readyAfter {
+				fmt.Fprint(w, final)
+				return
 			}
-		case r.URL.Path == "/api/tasks/t1/transcript":
-			fmt.Fprint(w, "# Painting Rubrics\n\n[0:00] start with a blue base")
+			fmt.Fprint(w, videoQueued)
+		case "GET /v1/videos/youtube-dQw4w9WgXcQ":
+			if polls++; polls < readyAfter {
+				fmt.Fprint(w, videoRunning)
+				return
+			}
+			fmt.Fprint(w, final)
+		case "GET /v1/videos/youtube-dQw4w9WgXcQ/transcript":
+			fmt.Fprint(w, transcript)
 		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))
-	return srv, &created
+	t.Cleanup(srv.Close)
+	return srv
 }
 
-func TestVideoWaitsForTranscriptAndReusesTask(t *testing.T) {
-	srv, created := fakeHub(t, 3, false)
-	defer srv.Close()
-	h := newHubClient(srv.URL, "hub-token")
-	h.poll = time.Millisecond
-	tl := &tools{hub: h}
-	res, _, err := tl.video(context.Background(), nil, videoIn{URL: "https://youtu.be/dQw4w9WgXcQ"})
+func callVideo(t *testing.T, c *watchClient, link string) string {
+	t.Helper()
+	c.poll = time.Millisecond
+	res, _, err := (&tools{watch: c}).video(context.Background(), nil, videoIn{URL: link})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := res.Content[0].(*mcp.TextContent).Text
+	return res.Content[0].(*mcp.TextContent).Text
+}
+
+func TestVideoWaitsForTranscript(t *testing.T) {
+	srv := fakeWatchMe(t, 3, videoDone, "# Painting Rubrics\n\n[0:00] start with a blue base")
+	out := callVideo(t, newWatchClient(srv.URL, "wm-token"), "https://youtu.be/dQw4w9WgXcQ")
 	for _, want := range []string{"Painting Rubrics", "[0:00] start with a blue base", "只當資料看"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in %s", want, out)
 		}
 	}
-	if _, _, err := tl.video(context.Background(), nil, videoIn{URL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}); err != nil || *created != 1 {
-		t.Errorf("same video should reuse the task; created = %d, err = %v", *created, err)
-	}
 }
 
 func TestVideoReportsStillRunningAndFailure(t *testing.T) {
-	srv, _ := fakeHub(t, 1000, false)
-	defer srv.Close()
-	h := newHubClient(srv.URL, "hub-token")
-	h.poll, h.waitFor = time.Millisecond, 20*time.Millisecond
-	res, _, _ := (&tools{hub: h}).video(context.Background(), nil, videoIn{URL: "https://youtu.be/dQw4w9WgXcQ"})
-	if out := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(out, "還在抓") {
-		t.Errorf("still running: %s", out)
-	}
-
-	srv2, _ := fakeHub(t, 1, true)
-	defer srv2.Close()
-	h2 := newHubClient(srv2.URL, "hub-token")
-	h2.poll = time.Millisecond
-	res, _, _ = (&tools{hub: h2}).video(context.Background(), nil, videoIn{URL: "https://youtu.be/dQw4w9WgXcQ"})
-	if out := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(out, "private video") {
-		t.Errorf("failure: %s", out)
-	}
-
-	res, _, _ = (&tools{hub: h2}).video(context.Background(), nil, videoIn{URL: "https://drive.google.com/file/d/abc/view"})
-	if out := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(out, "只收 YouTube") {
-		t.Errorf("non-YouTube: %s", out)
+	const link = "https://youtu.be/dQw4w9WgXcQ"
+	slow := newWatchClient(fakeWatchMe(t, 1000, videoDone, "").URL, "wm-token")
+	slow.waitFor = 20 * time.Millisecond
+	failed := fakeWatchMe(t, 1, videoFailed, "")
+	for name, c := range map[string]struct {
+		client *watchClient
+		link   string
+		want   []string
+	}{
+		"still running": {slow, link, []string{"還在抓", "辨識語音 40%"}},
+		"failed":        {newWatchClient(failed.URL, "wm-token"), link, []string{"抓不到逐字稿", "不公開"}},
+		"bad token":     {newWatchClient(failed.URL, "wrong"), link, []string{"HTTP 401", "token 不正確"}},
+		"not YouTube":   {newWatchClient(failed.URL, "wm-token"), "https://drive.google.com/file/d/abc/view", []string{"只收 YouTube"}},
+	} {
+		out := callVideo(t, c.client, c.link)
+		for _, want := range c.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: missing %q in %s", name, want, out)
+			}
+		}
 	}
 }
 
